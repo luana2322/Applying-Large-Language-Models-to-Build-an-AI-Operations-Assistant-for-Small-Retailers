@@ -1,5 +1,7 @@
 package com.retail.assistant.controller.analytics;
 
+import com.retail.assistant.security.RoleCheckUtils;
+import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
@@ -23,8 +25,12 @@ public class AnalyticsCompatController {
     @GetMapping("/forecast")
     public ResponseEntity<Map<String, Object>> getForecast(
             @RequestParam(defaultValue = "30") int days,
-            @RequestParam(defaultValue = "50") int limit
+            @RequestParam(defaultValue = "50") int limit,
+            HttpServletRequest request
     ) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền xem báo cáo dự báo nhập hàng!");
+        }
         List<Map<String, Object>> items = new ArrayList<>();
         try {
             String sql = """
@@ -88,8 +94,12 @@ public class AnalyticsCompatController {
     public ResponseEntity<Map<String, Object>> getProfitBySku(
             @RequestParam(required = false) String dateFrom,
             @RequestParam(required = false) String dateTo,
-            @RequestParam(defaultValue = "50") int limit
+            @RequestParam(defaultValue = "50") int limit,
+            HttpServletRequest request
     ) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền xem báo cáo lợi nhuận theo sản phẩm!");
+        }
         List<Map<String, Object>> items = new ArrayList<>();
         try {
             String sql = """

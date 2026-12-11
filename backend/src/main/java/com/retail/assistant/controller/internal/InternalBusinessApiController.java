@@ -64,6 +64,13 @@ public class InternalBusinessApiController {
         }
     }
 
+    private void requireOwnerRole(String userRoleHeader) {
+        String role = (userRoleHeader != null ? userRoleHeader : "STAFF").toUpperCase().replace("ROLE_", "");
+        if (!role.contains("OWNER") && !role.contains("ADMIN")) {
+            throw new SecurityException("FORBIDDEN: Dữ liệu lợi nhuận và chi phí nội bộ chỉ dành cho Chủ cửa hàng (Owner / Admin)");
+        }
+    }
+
     @PostMapping("/sales-summary")
     public ResponseEntity<ToolResponse<SalesSummaryData>> getSalesSummary(
         @RequestHeader(value = "X-Internal-Token", required = false) String token,
@@ -83,9 +90,11 @@ public class InternalBusinessApiController {
     public ResponseEntity<ToolResponse<ProfitSummaryData>> getProfitSummary(
         @RequestHeader(value = "X-Internal-Token", required = false) String token,
         @RequestHeader(value = "X-Store-Id", required = false) String storeIdHeader,
+        @RequestHeader(value = "X-User-Role", required = false) String userRoleHeader,
         @RequestBody(required = false) ProfitSummaryRequest req
     ) {
         Long storeId = validateAuthAndStore(token, storeIdHeader);
+        requireOwnerRole(userRoleHeader);
         String start = req != null ? req.start_date() : null;
         String end = req != null ? req.end_date() : null;
 
@@ -128,9 +137,11 @@ public class InternalBusinessApiController {
     public ResponseEntity<ToolResponse<SlowMovingData>> getSlowMovingProducts(
         @RequestHeader(value = "X-Internal-Token", required = false) String token,
         @RequestHeader(value = "X-Store-Id", required = false) String storeIdHeader,
+        @RequestHeader(value = "X-User-Role", required = false) String userRoleHeader,
         @RequestBody(required = false) SlowMovingRequest req
     ) {
         Long storeId = validateAuthAndStore(token, storeIdHeader);
+        requireOwnerRole(userRoleHeader);
         Integer lookback = (req != null && req.lookback_days() != null) ? req.lookback_days() : 30;
         Integer minStock = (req != null && req.min_stock_quantity() != null) ? req.min_stock_quantity() : 5;
         Integer maxSales = (req != null && req.max_sales_quantity() != null) ? req.max_sales_quantity() : 2;
@@ -143,9 +154,11 @@ public class InternalBusinessApiController {
     public ResponseEntity<ToolResponse<ExpenseSummaryData>> getExpenseSummary(
         @RequestHeader(value = "X-Internal-Token", required = false) String token,
         @RequestHeader(value = "X-Store-Id", required = false) String storeIdHeader,
+        @RequestHeader(value = "X-User-Role", required = false) String userRoleHeader,
         @RequestBody(required = false) ExpenseSummaryRequest req
     ) {
         Long storeId = validateAuthAndStore(token, storeIdHeader);
+        requireOwnerRole(userRoleHeader);
         String start = req != null ? req.start_date() : null;
         String end = req != null ? req.end_date() : null;
         String category = req != null ? req.category() : null;
@@ -315,6 +328,7 @@ public class InternalBusinessApiController {
         Long storeId = validateAuthAndStore(token, storeIdHeader);
         String color = req != null && req.color() != null ? req.color() : "Trắng tuyết";
         String install = req != null && req.installation_type() != null ? req.installation_type() : "Đặt bàn";
+        Double area = req != null && req.area_m2() != null && req.area_m2() > 0 ? req.area_m2() : null;
 
         java.util.List<TileAdvice> tiles = java.util.List.of(
             new TileAdvice("Hiện đại & Sang trọng (Luxury Modern)", "Gạch Calacatta White 30x60 mờ (Vân mây xám)", "GM-CALA-60", 220000.0, "m2", "Vân đá marble xám khói trên nền trắng tạo chiều sâu tinh tế, tôn vinh độ bóng mịn của men sứ Aqua Ceramic."),
@@ -323,19 +337,42 @@ public class InternalBusinessApiController {
         );
 
         java.util.List<AccessoryFitting> accessories = java.util.List.of(
-            new AccessoryFitting("Vòi chậu nóng lạnh", "Vòi Lavabo nóng lạnh thân cao 30cm Đen mờ tĩnh điện", "TBVS-VOI-01", 720000.0, true, "Lavabo đặt bàn bắt buộc dùng vòi cổ cao. Tone đen nhám tạo nét tương phản hiện đại chuẩn xu hướng."),
+            new AccessoryFitting("Vòi chậu nóng lạnh", "Vòi Lavabo nóng lạnh thân cao Đen mờ tĩnh điện (Đồng thau)", "TBVS-VOI-01", 720000.0, true, "Lavabo đặt bàn bắt buộc dùng vòi cổ cao. Tone đen nhám tạo nét tương phản hiện đại chuẩn xu hướng."),
             new AccessoryFitting("Bộ xả xi-phông", "Bộ xả xi-phông thoát nước nhấn nắp sứ Trắng đồng bộ", "TBVS-XP-01", 190000.0, true, "Nắp xả sứ trắng hòa vào màu lòng chậu đồng bộ, đuôi chữ P bằng đồng chống tràn và ngăn hôi cống."),
-            new AccessoryFitting("Van góc & Dây cấp", "Cặp van góc Inox 304 kèm dây cấp chịu nhiệt 60cm", "TBVS-VG-01", 150000.0, true, "Phụ kiện đấu nối nước lạnh/nóng âm tường, bảo vệ vòi chậu và chống bục vỡ áp lực cao."),
+            new AccessoryFitting("Van góc & Dây cấp", "Cặp van góc chia nước Inox 304 kèm dây cấp chịu nhiệt 60cm", "TBVS-VG-01", 150000.0, true, "Phụ kiện đấu nối nước lạnh/nóng âm tường, bảo vệ vòi chậu và chống bục vỡ áp lực cao."),
             new AccessoryFitting("Vật tư phụ chống ẩm", "Keo Silicone trung tính Apolo A500 Trắng sữa (Chống mốc)", "DN-KEO-APOLO", 60000.0, true, "Trám viền quanh đáy lavabo tiếp xúc mặt đá chống đọng nước và ố mốc chân chậu.")
         );
 
         double lavaboPrice = 1650000.0;
-        double accessoryTotal = accessories.stream().mapToDouble(AccessoryFitting::price).sum();
-        double originalTotal = lavaboPrice + accessoryTotal;
+        java.util.List<RecommendedProductItem> items = new java.util.ArrayList<>();
+
+        // 1. Chậu Lavabo sứ
+        items.add(new RecommendedProductItem(1L, "TBVS-LVB-01", "Chậu Lavabo sứ đặt bàn Trắng tuyết Nano (INAX AL-299V)", 1.0, "Cái", lavaboPrice, lavaboPrice));
+        // 2. Vòi chậu thân cao
+        items.add(new RecommendedProductItem(4L, "TBVS-VOI-01", "Vòi Lavabo nóng lạnh thân cao Đen mờ tĩnh điện (Đồng thau)", 1.0, "Cái", 720000.0, 720000.0));
+        // 3. Bộ xả xi-phông
+        items.add(new RecommendedProductItem(6L, "TBVS-XP-01", "Bộ xả xi-phông thoát nước nhấn nắp sứ Trắng đồng bộ", 1.0, "Bộ", 190000.0, 190000.0));
+        // 4. Van góc Inox 304
+        items.add(new RecommendedProductItem(7L, "TBVS-VG-01", "Cặp van góc chia nước Inox 304 kèm dây cấp chịu nhiệt 60cm", 1.0, "Cặp", 150000.0, 150000.0));
+        // 5. Keo dán viền silicone chống mốc
+        items.add(new RecommendedProductItem(18L, "DN-KEO-APOLO", "Keo Silicone trung tính Apolo A500 Trắng sữa (Chống mốc)", 1.0, "Chai", 60000.0, 60000.0));
+        // 6. Băng tan cao su non
+        items.add(new RecommendedProductItem(19L, "DN-BANG-TAN", "Băng tan cao su non Tombo Malaysia (Cuộn 10m)", 2.0, "Cuộn", 10000.0, 20000.0));
+
+        // 7. Bóc tách vật tư gạch ốp lát và keo nếu có diện tích (m2)
+        if (area != null && area > 0) {
+            double floorTileM2 = Math.ceil(area * 1.1); // Hao hụt 10%
+            items.add(new RecommendedProductItem(9L, "GM-TERRA-01", "Gạch ốp lát Terrazzo xám hạt mịn 60x60 chống trơn R10 (Sàn " + area.intValue() + "m²)", floorTileM2, "m2", 260000.0, floorTileM2 * 260000.0));
+
+            double adhesiveBags = Math.max(1.0, Math.ceil(floorTileM2 / 5.0)); // 1 bao 25kg cho ~5m2
+            items.add(new RecommendedProductItem(49L, "KEO-DANG-GACH-WEBER", "Keo dán gạch chống thấm Weber.tai fix (Bao 25kg)", adhesiveBags, "Bao", 290000.0, adhesiveBags * 290000.0));
+        }
+
+        double originalTotal = items.stream().mapToDouble(RecommendedProductItem::lineTotal).sum();
         double discountComboTotal = Math.round(originalTotal * 0.95);
         double savings = originalTotal - discountComboTotal;
 
-        var data = new SanitaryComboData(color, install, lavaboPrice, tiles, accessories, originalTotal, discountComboTotal, savings, "5%");
+        var data = new SanitaryComboData(color, install, area, lavaboPrice, tiles, accessories, items, originalTotal, discountComboTotal, savings, "5%");
         return ResponseEntity.ok(ToolResponse.ok(storeId, data, true));
     }
 

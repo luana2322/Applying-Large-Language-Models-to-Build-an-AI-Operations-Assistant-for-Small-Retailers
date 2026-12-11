@@ -20,5 +20,6 @@ class ChatResponse(BaseModel):
     answer: str
     intent: Optional[str] = "GENERAL_HELP"
     data: Optional[Dict[str, Any]] = None
+    action: Optional[Dict[str, Any]] = None
     tool_calls: List[ToolCallRecord] = Field(default_factory=list)
     error: Optional[ChatError] = None

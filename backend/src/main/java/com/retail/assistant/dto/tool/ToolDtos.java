@@ -156,15 +156,26 @@ public class ToolDtos {
     ) {}
 
     // 10. Sanitary Combo (Gợi ý combo thiết bị vệ sinh, vòi chậu & gạch ốp)
-    public record SanitaryComboRequest(String color, String installation_type) {}
+    public record SanitaryComboRequest(String color, String installation_type, Double area_m2) {}
     public record TileAdvice(String style, String tile_name, String sku, Double price, String unit, String reason) {}
     public record AccessoryFitting(String role, String name, String sku, Double price, boolean required, String reason) {}
+    public record RecommendedProductItem(
+        Long productId,
+        String sku,
+        String name,
+        Double quantity,
+        String unit,
+        Double unitPrice,
+        Double lineTotal
+    ) {}
     public record SanitaryComboData(
         String color,
         String installation_type,
+        Double area_m2,
         Double lavabo_price,
         List<TileAdvice> tile_recommendations,
         List<AccessoryFitting> combo_accessories,
+        List<RecommendedProductItem> items,
         Double original_total,
         Double discount_combo_total,
         Double savings,

@@ -14,6 +14,7 @@ import type { InventoryItem } from "../types"
 import type { InventoryDetailResponse } from "../api/inventoryApi"
 import { getInventoryRowStatusDisplay } from "../lib/inventoryRowStatus"
 import { DollarSign, MapPin, Box, ShieldCheck, Tag, Loader2, Clock } from "lucide-react"
+import { useAuthStore } from "@/features/auth/store/useAuthStore"
 
 interface StockBatchDetailsDialogProps {
   isOpen: boolean
@@ -106,6 +107,8 @@ export function StockBatchDetailsDialog({
 
   const lotRows: LotRow[] = d ? rowsFromDetail(d) : []
   const totalQuantity = d ? lotRows.reduce((sum, b) => sum + b.quantity, 0) : quantity
+  const role = useAuthStore((s) => s.user?.role)
+  const canSeeCostPrice = role !== "Staff" && role !== "Warehouse"
 
   /** Luôn khớp cột Trạng thái của bảng (theo dòng đang chọn). */
   const rowStatus = getInventoryRowStatusDisplay(listItem)
@@ -141,7 +144,9 @@ export function StockBatchDetailsDialog({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <DetailItem label="Mã Barcode" value={barcode} icon={Tag} />
             <DetailItem label="Vị trí mặc định" value={`${warehouseCode} - ${shelfCode}`} icon={MapPin} />
-            <DetailItem label="Tài chính (VND)" value={`${formatCurrency(costPrice)} /đv`} icon={DollarSign} />
+            {canSeeCostPrice && (
+              <DetailItem label="Tài chính (VND)" value={`${formatCurrency(costPrice)} /đv`} icon={DollarSign} />
+            )}
             <DetailItem label="Cảnh báo định mức" value={`Định mức: ${minQuantity}`} icon={ShieldCheck} />
           </div>
 

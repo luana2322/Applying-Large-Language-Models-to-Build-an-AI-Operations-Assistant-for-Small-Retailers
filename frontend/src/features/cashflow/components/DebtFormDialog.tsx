@@ -41,6 +41,7 @@ interface DebtFormDialogProps {
   onSubmit: (data: Record<string, unknown>) => void | Promise<void>;
   initialData?: Debt | null;
   mode: 'create' | 'edit';
+  canEditFinancials?: boolean;
 }
 
 export function DebtFormDialog({ 
@@ -48,8 +49,10 @@ export function DebtFormDialog({
   onClose, 
   onSubmit, 
   initialData, 
-  mode 
+  mode,
+  canEditFinancials = true,
 }: DebtFormDialogProps) {
+  const lockFinancialFields = mode === "edit" && !canEditFinancials
   const { register, handleSubmit, reset, setValue, control } = useForm<Record<string, unknown>>({
     defaultValues: initialData || {
       partnerName: '',
@@ -124,7 +127,7 @@ export function DebtFormDialog({
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-4xl p-0 gap-0 border-slate-200 shadow-xl rounded-2xl overflow-hidden text-slate-900">
+      <DialogContent className="w-[95vw] sm:max-w-2xl lg:max-w-3xl p-0 gap-0 border-slate-200 shadow-xl rounded-2xl overflow-hidden text-slate-900">
         <DialogHeader className="p-8 pb-6 bg-slate-50/50 border-b border-slate-100">
           <div className="flex items-center gap-4">
             <div className="h-12 w-12 rounded-2xl bg-slate-900 text-white shadow-lg shadow-slate-200 flex items-center justify-center">
@@ -133,7 +136,11 @@ export function DebtFormDialog({
             <div>
               <p className="text-[10px] font-black uppercase text-slate-400 tracking-widest mb-0.5">Quản lý công nợ đối tác</p>
               <DialogTitle className="text-2xl font-black text-slate-900 tracking-tight">
-                {mode === 'create' ? "GHI NHẬN KHOẢN NỢ" : "CẬP NHẬT THANH TOÁN"}
+                {mode === 'create'
+                  ? "GHI NHẬN KHOẢN NỢ"
+                  : canEditFinancials
+                    ? "CHỈNH SỬA CÔNG NỢ"
+                    : "CẬP NHẬT GHI CHÚ NỢ"}
               </DialogTitle>
             </div>
           </div>
@@ -161,6 +168,7 @@ export function DebtFormDialog({
               <Select 
                 value={String(partnerTypeValue ?? "Customer")}
                 onValueChange={(val) => setValue('partnerType', val as "Customer" | "Supplier")}
+                disabled={mode === "edit"}
               >
                 <SelectTrigger className={cn(FORM_INPUT_CLASS, "h-14 font-bold")}>
                   <SelectValue placeholder="Chọn loại..." />
@@ -208,6 +216,7 @@ export function DebtFormDialog({
               <Input 
                 type="number"
                 {...register('totalAmount', { valueAsNumber: true })}
+                disabled={lockFinancialFields}
                 className={cn(FORM_INPUT_CLASS, "h-14 font-black text-lg")}
               />
             </div>
@@ -219,6 +228,7 @@ export function DebtFormDialog({
               <Input 
                 type="number"
                 {...register('paidAmount', { valueAsNumber: true })}
+                disabled={lockFinancialFields}
                 className={cn(FORM_INPUT_CLASS, "h-14 font-black text-lg text-emerald-600")}
               />
             </div>
@@ -231,6 +241,7 @@ export function DebtFormDialog({
               <Input 
                 type="date"
                 {...register('dueDate')}
+                disabled={lockFinancialFields}
                 className={cn(FORM_INPUT_CLASS, "h-14 font-bold")}
               />
             </div>

@@ -169,7 +169,7 @@ export function TransactionFormDialog({
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-4xl p-0 gap-0 border-slate-200 shadow-xl rounded-2xl overflow-hidden text-slate-900 relative">
+      <DialogContent className="w-[95vw] sm:max-w-3xl lg:max-w-4xl p-0 gap-0 border-slate-200 shadow-xl rounded-2xl overflow-hidden text-slate-900 relative">
         {editLoadingFresh ? (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-white/70 text-sm font-medium text-slate-600">
             Đang tải chi tiết phiếu…

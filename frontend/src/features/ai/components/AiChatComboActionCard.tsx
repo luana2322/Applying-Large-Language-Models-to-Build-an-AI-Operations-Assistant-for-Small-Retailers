@@ -133,6 +133,19 @@ export function extractComboItems(text: string): RecommendedItem[] {
   if (!text) return []
   const lower = text.toLowerCase()
 
+  // Không bao giờ tạo combo mua hàng cho các câu hỏi về tồn kho, kiểm kho, doanh thu hoặc lợi nhuận
+  if (
+    lower.includes("tồn kho") ||
+    lower.includes("kiểm kho") ||
+    lower.includes("báo cáo") ||
+    lower.includes("doanh thu") ||
+    lower.includes("lợi nhuận") ||
+    lower.includes("chi phí") ||
+    lower.includes("công nợ")
+  ) {
+    return []
+  }
+
   // Chỉ kích hoạt khi text có dấu hiệu tư vấn sản phẩm/combo/mua hàng
   const isConsultation =
     lower.includes("combo") ||
@@ -171,20 +184,39 @@ export function extractComboItems(text: string): RecommendedItem[] {
 
 interface AiChatComboActionCardProps {
   text: string
+  action?: {
+    type?: string
+    comboName?: string
+    items?: RecommendedItem[]
+    totalEstimate?: number
+  } | null
 }
 
-export function AiChatComboActionCard({ text }: AiChatComboActionCardProps) {
+export function AiChatComboActionCard({ text, action }: AiChatComboActionCardProps) {
   const navigate = useNavigate()
   const addItem = useOrderStore((state) => state.addItem)
   const setDiscount = useOrderStore((state) => state.setDiscount)
   const setNotes = useOrderStore((state) => state.setNotes)
   const [imported, setImported] = useState(false)
 
-  const items = useMemo(() => extractComboItems(text), [text])
+  const items = useMemo(() => {
+    if (action?.items && Array.isArray(action.items) && action.items.length > 0) {
+      // Chỉ nhận action nếu các mặt hàng có giá bán thực tế > 0
+      const validItems = action.items.filter((it) => (it.unitPrice || 0) > 0)
+      if (validItems.length > 0) {
+        return validItems
+      }
+      return []
+    }
+    return extractComboItems(text)
+  }, [action, text])
 
-  if (items.length === 0) return null
+  const originalTotal = useMemo(
+    () => items.reduce((sum, item) => sum + (item.unitPrice || 0) * (item.quantity || 1), 0),
+    [items]
+  )
 
-  const originalTotal = items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0)
+  if (items.length === 0 || originalTotal <= 0) return null
   const discountAmount = Math.round(originalTotal * 0.05) // Ưu đãi combo 5%
   const finalTotal = originalTotal - discountAmount
 

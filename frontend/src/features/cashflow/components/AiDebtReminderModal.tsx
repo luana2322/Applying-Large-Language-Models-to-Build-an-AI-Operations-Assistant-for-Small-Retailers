@@ -81,7 +81,7 @@ export function AiDebtReminderModal({ debt, isOpen, onClose }: AiDebtReminderMod
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-2xl bg-white p-6 sm:p-8 rounded-3xl border border-slate-100 shadow-2xl">
+      <DialogContent className="w-[95vw] sm:max-w-2xl bg-white p-6 sm:p-8 rounded-3xl border border-slate-100 shadow-2xl">
         <DialogHeader className="space-y-1">
           <div className="flex items-center gap-2 text-cyan-700">
             <Sparkles className="h-5 w-5 animate-pulse" />

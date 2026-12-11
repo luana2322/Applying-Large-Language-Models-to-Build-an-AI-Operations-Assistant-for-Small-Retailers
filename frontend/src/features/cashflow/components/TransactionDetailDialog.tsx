@@ -74,7 +74,7 @@ export function TransactionDetailDialog({
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-4xl p-0 overflow-hidden border-slate-200 shadow-xl rounded-2xl text-slate-900">
+      <DialogContent className="w-[95vw] sm:max-w-3xl lg:max-w-4xl p-0 overflow-hidden border-slate-200 shadow-xl rounded-2xl text-slate-900">
         {!transactionId ? null : detailQuery.isLoading ? (
           <div className="p-16 flex flex-col items-center justify-center text-slate-500 text-sm font-medium">
             Đang tải chi tiết…

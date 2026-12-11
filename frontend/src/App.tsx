@@ -51,6 +51,7 @@ import { RecommendationsPage } from "./features/recommendations/pages/Recommenda
 
 import { PageTitleProvider } from "./context/PageTitleContext"
 import { hasResumeSessionInSessionStorage } from "@/features/auth/lib/clientSessionResume"
+import { RequireAuth, RequirePermission } from "@/features/auth/components/RouteGuard"
 
 // Placeholder pages - TODO: Implement these
 const PlaceholderPage = ({ title }: { title: string }) => (
@@ -69,9 +70,13 @@ function AuthSessionHydration() {
   return null
 }
 
-/** `/` → dashboard nếu sessionStorage còn phiên hợp lệ, không ép qua màn login. */
+/** `/` → `/dashboard` (Owner/Admin) hoặc `/today` (Staff) nếu còn phiên hợp lệ, không ép qua màn login. */
 function RootEntryRedirect() {
-  const to = useMemo(() => (hasResumeSessionInSessionStorage() ? "/dashboard" : "/login"), [])
+  const role = useAuthStore((s) => s.user?.role)
+  const to = useMemo(() => {
+    if (!hasResumeSessionInSessionStorage()) return "/login"
+    return role === "Owner" || role === "Admin" ? "/dashboard" : "/today"
+  }, [role])
   return <Navigate to={to} replace />
 }
 
@@ -85,10 +90,23 @@ function App() {
         <Route path="/login" element={<LoginPage />} />
 
         {/* Main Layout Routes (With Sidebar) */}
-        <Route element={<MainLayout />}>
+        <Route
+          element={
+            <RequireAuth>
+              <MainLayout />
+            </RequireAuth>
+          }
+        >
           {/* Dashboard */}
           <Route path="/today" element={<TodayPage />} />
-          <Route path="/dashboard" element={<DashboardPage />} />
+          <Route
+            path="/dashboard"
+            element={
+              <RequirePermission ownerOrAdmin title="Dashboard doanh thu & Lãi lỗ">
+                <DashboardPage />
+              </RequirePermission>
+            }
+          />
 
           {/* Inventory Routes */}
           <Route path="/inventory/stock" element={<StockPage />} />
@@ -111,20 +129,69 @@ function App() {
           {/* Recommendations Route */}
           <Route path="/recommendations" element={<RecommendationsPage />} />
 
-          {/* Approvals hub removed — old URLs redirect */}
-          <Route path="/approvals/pending" element={<PendingApprovalsPage />} />
-          <Route path="/approvals/history" element={<ApprovalHistoryPage />} />
+          {/* Approvals */}
+          <Route
+            path="/approvals/pending"
+            element={
+              <RequirePermission perm="can_approve" title="Chờ phê duyệt">
+                <PendingApprovalsPage />
+              </RequirePermission>
+            }
+          />
+          <Route
+            path="/approvals/history"
+            element={
+              <RequirePermission perm="can_approve" title="Lịch sử phê duyệt">
+                <ApprovalHistoryPage />
+              </RequirePermission>
+            }
+          />
 
           {/* Cashflow Routes */}
-          <Route path="/cashflow/transactions" element={<TransactionsPage />} />
+          <Route
+            path="/cashflow/transactions"
+            element={
+              <RequirePermission perm="can_view_finance" title="Giao dịch thu chi">
+                <TransactionsPage />
+              </RequirePermission>
+            }
+          />
           <Route path="/cashflow/debt" element={<DebtPage />} />
           <Route path="/cashflow/debts" element={<DebtPage />} />
-          <Route path="/cashflow/ledger" element={<LedgerPage />} />
+          <Route
+            path="/cashflow/ledger"
+            element={
+              <RequirePermission perm="can_view_finance" ownerOrAdmin title="Sổ cái tài chính">
+                <LedgerPage />
+              </RequirePermission>
+            }
+          />
 
           {/* Analytics Routes */}
-          <Route path="/analytics/revenue" element={<RevenuePage />} />
-          <Route path="/analytics/top-products" element={<TopProductsPage />} />
-          <Route path="/analytics/forecast" element={<ForecastPage />} />
+          <Route
+            path="/analytics/revenue"
+            element={
+              <RequirePermission perm="can_view_finance" title="Doanh thu & Lợi nhuận">
+                <RevenuePage />
+              </RequirePermission>
+            }
+          />
+          <Route
+            path="/analytics/top-products"
+            element={
+              <RequirePermission perm="can_view_finance" title="Sản phẩm bán chạy">
+                <TopProductsPage />
+              </RequirePermission>
+            }
+          />
+          <Route
+            path="/analytics/forecast"
+            element={
+              <RequirePermission perm="can_view_finance" title="Sức khỏe & Dự báo">
+                <ForecastPage />
+              </RequirePermission>
+            }
+          />
 
           {/* AI Tools Routes */}
           <Route path="/ai/chat" element={<ChatBotPage />} />
@@ -135,11 +202,46 @@ function App() {
           <Route path="/custom/:pageKey/:recordId" element={<CustomRuntimePage />} />
 
           {/* Settings Routes */}
-          <Route path="/settings/store-info" element={<StoreInfoPage />} />
-          <Route path="/settings/employees" element={<EmployeesPage />} />
-          <Route path="/settings/alerts" element={<AlertSettingsPage />} />
-          <Route path="/settings/custom-builder" element={<CustomBuilderPage />} />
-          <Route path="/settings/system-logs" element={<LogsPage />} />
+          <Route
+            path="/settings/store-info"
+            element={
+              <RequirePermission ownerOrAdmin title="Thông tin cửa hàng">
+                <StoreInfoPage />
+              </RequirePermission>
+            }
+          />
+          <Route
+            path="/settings/employees"
+            element={
+              <RequirePermission perm="can_manage_staff" title="Quản lý nhân viên">
+                <EmployeesPage />
+              </RequirePermission>
+            }
+          />
+          <Route
+            path="/settings/alerts"
+            element={
+              <RequirePermission perm="can_configure_alerts" title="Cấu hình cảnh báo">
+                <AlertSettingsPage />
+              </RequirePermission>
+            }
+          />
+          <Route
+            path="/settings/custom-builder"
+            element={
+              <RequirePermission perm="can_manage_custom_builder" title="Trình thiết kế dữ liệu">
+                <CustomBuilderPage />
+              </RequirePermission>
+            }
+          />
+          <Route
+            path="/settings/system-logs"
+            element={
+              <RequirePermission ownerOrAdmin title="Nhật ký hệ thống">
+                <LogsPage />
+              </RequirePermission>
+            }
+          />
         </Route>
 
         {/* Default and 404 Routes */}

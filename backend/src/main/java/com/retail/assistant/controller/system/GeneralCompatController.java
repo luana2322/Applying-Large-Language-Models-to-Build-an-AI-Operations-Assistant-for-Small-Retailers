@@ -3,10 +3,16 @@ package com.retail.assistant.controller.system;
 import com.retail.assistant.domain.entity.sales.SaleOrder;
 import com.retail.assistant.domain.repository.sales.SaleOrderRepository;
 import com.retail.assistant.security.JwtTokenProvider;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
+
+import java.math.BigDecimal;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -23,6 +29,8 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/v1")
 public class GeneralCompatController {
+
+    private static final Logger log = LoggerFactory.getLogger(GeneralCompatController.class);
 
     private final SaleOrderRepository saleOrderRepository;
     private final JdbcTemplate jdbcTemplate;
@@ -261,12 +269,14 @@ public class GeneralCompatController {
         // Xác định người thực hiện hủy đơn
         String operatorName = "Trần Văn Minh (Nhân viên)";
         Long operatorId = null;
+        String userRole = null;
         if (authHeader != null && authHeader.startsWith("Bearer ")) {
             try {
                 String token = authHeader.substring(7);
                 if (jwtTokenProvider.validateToken(token)) {
                     String username = jwtTokenProvider.getUsername(token);
                     String role = jwtTokenProvider.getRole(token);
+                    userRole = role;
                     Long uid = jwtTokenProvider.getUserId(token);
                     if (uid != null) {
                         operatorId = uid;
@@ -313,19 +323,62 @@ public class GeneralCompatController {
             }
         }
 
-        // Lấy thông tin đơn hàng trước khi hủy để gửi Telegram
+        // Lấy thông tin đơn hàng trước khi hủy
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+            "SELECT id, order_code, customer_name, total_amount, paid_amount, user_id, status, created_at, project_id FROM sale_orders WHERE id = ?", id);
+        if (rows.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("success", false, "message", "Không tìm thấy đơn hàng ID " + id));
+        }
+        Map<String, Object> orderRow = rows.get(0);
+        String currentStatus = (String) orderRow.get("status");
+        if ("CANCELLED".equalsIgnoreCase(currentStatus)) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "message", "Đơn hàng này đã được hủy trước đó"));
+        }
+
+        // Kiểm tra phân quyền hủy đơn (Spec Pack P-11, P-12):
+        // Nhân viên chỉ được hủy đơn trong cùng ngày do chính mình tạo.
+        // Hủy đơn của người khác hoặc khác ngày bắt buộc quyền Owner.
+        String normRole = (userRole != null ? userRole : "STAFF").toUpperCase().replace("ROLE_", "");
+        boolean isOwner = normRole.contains("OWNER") || normRole.contains("ADMIN");
+        Long orderCreatorId = orderRow.get("user_id") instanceof Number ? ((Number) orderRow.get("user_id")).longValue() : null;
+        Object orderCreatedAtObj = orderRow.get("created_at");
+        boolean isToday = false;
+        if (orderCreatedAtObj != null) {
+            String createdAtStr = orderCreatedAtObj.toString();
+            isToday = createdAtStr.startsWith(LocalDate.now().toString());
+        }
+        if (!isOwner) {
+            if (orderCreatorId == null || !orderCreatorId.equals(operatorId) || !isToday) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of(
+                    "success", false,
+                    "message", "Nhân viên chỉ được phép hủy đơn hàng do chính mình tạo trong cùng ngày. Hủy đơn của nhân viên khác hoặc khác ngày cần Chủ cửa hàng (Owner) phê duyệt!"
+                ));
+            }
+        }
+
+        // Chặn hủy khi khoản nợ của đơn hàng đã có phát sinh thanh toán thực tế (B2):
+        try {
+            Integer debtPaymentCount = jdbcTemplate.queryForObject("""
+                SELECT COUNT(dp.id) FROM debt_payments dp
+                JOIN partner_debts pd ON dp.debt_id = pd.id
+                WHERE pd.order_id = ?
+            """, Integer.class, id);
+            if (debtPaymentCount != null && debtPaymentCount > 0) {
+                return ResponseEntity.badRequest().body(Map.of(
+                    "success", false,
+                    "message", "Đơn hàng này đã có phát sinh thanh toán công nợ thực tế. Không thể hủy đơn trực tiếp, vui lòng thực hiện Trả hàng / Đổi hàng (Sales Return)!"
+                ));
+            }
+        } catch (Exception ignored) {}
+
         String orderCode = "HD-" + id;
         String custName = "Khách hàng";
         double total = 0.0;
-        try {
-            List<Map<String, Object>> rows = jdbcTemplate.queryForList("SELECT order_code, customer_name, total_amount FROM sale_orders WHERE id = ?", id);
-            if (!rows.isEmpty()) {
-                Map<String, Object> row = rows.get(0);
-                if (row.get("order_code") != null) orderCode = (String) row.get("order_code");
-                if (row.get("customer_name") != null) custName = (String) row.get("customer_name");
-                if (row.get("total_amount") instanceof Number) total = ((Number) row.get("total_amount")).doubleValue();
-            }
-        } catch (Exception ignored) {}
+        double paidAmount = 0.0;
+        if (orderRow.get("order_code") != null) orderCode = (String) orderRow.get("order_code");
+        if (orderRow.get("customer_name") != null) custName = (String) orderRow.get("customer_name");
+        if (orderRow.get("total_amount") instanceof Number) total = ((Number) orderRow.get("total_amount")).doubleValue();
+        if (orderRow.get("paid_amount") instanceof Number) paidAmount = ((Number) orderRow.get("paid_amount")).doubleValue();
 
         jdbcTemplate.update("""
             UPDATE sale_orders
@@ -334,6 +387,40 @@ public class GeneralCompatController {
                 updated_at = NOW()
             WHERE id = ?
         """, operatorId, reason, id);
+
+        // Đảo sổ quỹ tiền mặt và sổ tài chính finance_ledger (B2):
+        if (paidAmount > 0) {
+            try {
+                jdbcTemplate.update("UPDATE cash_funds SET balance = balance - ?, updated_at = NOW() WHERE is_default = true", paidAmount);
+                jdbcTemplate.update("""
+                    INSERT INTO finance_ledger (
+                        ledger_code, transaction_date, transaction_type, reference_type, reference_id, amount, description, created_by, created_at, updated_at
+                    ) VALUES (?, CURRENT_DATE, 'EXPENSE', 'ORDER', ?, ?, ?, ?, NOW(), NOW())
+                """, "HOAN-" + orderCode, id, paidAmount, "Hoàn tiền do hủy đơn hàng " + orderCode + " (Lý do: " + reason + ")", operatorId);
+            } catch (Exception ex) {
+                log.warn("Lỗi đảo sổ quỹ/finance_ledger khi hủy đơn {}: {}", id, ex.getMessage());
+            }
+        }
+
+        // Đảo công nợ partner_debts và giảm nợ công trình customer_projects (B2):
+        try {
+            Long projectId = orderRow.get("project_id") instanceof Number ? ((Number) orderRow.get("project_id")).longValue() : null;
+            Double remainingDebt = jdbcTemplate.queryForObject(
+                "SELECT COALESCE(remaining_amount, 0) FROM partner_debts WHERE order_id = ? AND status = 'ACTIVE' LIMIT 1", Double.class, id);
+
+            jdbcTemplate.update("""
+                UPDATE partner_debts
+                SET status = 'CANCELLED', remaining_amount = 0, updated_at = NOW(),
+                    notes = COALESCE(notes, '') || ' [Đơn hàng bị hủy: ' || ? || ']'
+                WHERE order_id = ?
+            """, reason, id);
+
+            if (projectId != null && remainingDebt != null && remainingDebt > 0) {
+                jdbcTemplate.update("UPDATE customer_projects SET current_debt = GREATEST(0, COALESCE(current_debt, 0) - ?) WHERE id = ?", remainingDebt, projectId);
+            }
+        } catch (Exception ex) {
+            log.warn("Lỗi đảo công nợ partner_debts khi hủy đơn {}: {}", id, ex.getMessage());
+        }
 
         // Hoàn lại tồn kho & ghi inventory_log
         try {
@@ -356,7 +443,7 @@ public class GeneralCompatController {
 
                 jdbcTemplate.update("""
                     INSERT INTO inventory_log (product_id, action_type, quantity_change, reference_note, created_at)
-                    VALUES (?, 'CANCEL_RESTOCK', ?, ?, NOW())
+                    VALUES (?, 'RETURN', ?, ?, NOW())
                 """, pId, q, "Hoàn kho do hủy đơn " + orderCode);
             }
         } catch (Exception ignored) {}
@@ -504,7 +591,8 @@ public class GeneralCompatController {
     }
 
     @PostMapping("/sales-orders")
-    public ResponseEntity<Map<String, Object>> createSalesOrder(@RequestBody Map<String, Object> body) {
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseEntity<?> createSalesOrder(@RequestBody Map<String, Object> body) {
         String channel = (String) body.getOrDefault("orderChannel", "Retail");
         boolean isReturn = "Return".equalsIgnoreCase(channel) || body.containsKey("refSalesOrderId");
         
@@ -522,16 +610,92 @@ public class GeneralCompatController {
         String dbStatus = isReturn ? "RETURNED" : "DELIVERED";
         String notes = (String) body.getOrDefault("notes", isReturn ? "Đơn trả hàng" : "Đơn bán lẻ");
 
-        Long orderId = jdbcTemplate.queryForObject("""
-            INSERT INTO sale_orders (order_code, customer_id, user_id, total_amount, discount_amount, final_amount, paid_amount, status, notes, customer_name, created_at, updated_at)
-            VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW()) RETURNING id
-        """, Long.class, orderCode, custId != null ? custId.longValue() : 1L, totalAmount, discountAmount, finalAmount, finalAmount, dbStatus, notes, custName);
-
         List<Map<String, Object>> lines = (List<Map<String, Object>>) body.get("lines");
+
+        // BR-01 & BR-02: Kiểm tra tồn kho khả dụng và quy đổi về đơn vị gốc trước khi xuất bán
+        if (!isReturn && lines != null) {
+            for (Map<String, Object> line : lines) {
+                Number prodId = (Number) line.get("productId");
+                if (prodId == null) continue;
+                double qty = line.get("quantity") != null ? ((Number) line.get("quantity")).doubleValue() : 1.0;
+                String unitName = (String) line.get("unitName");
+                Number unitId = (Number) line.get("unitId");
+
+                // BR-02: Quy đổi về đơn vị gốc
+                double conversionRate = 1.0;
+                try {
+                    if (unitId != null) {
+                        List<BigDecimal> rates = jdbcTemplate.queryForList(
+                            "SELECT conversion_rate FROM product_units WHERE id = ? AND product_id = ?",
+                            BigDecimal.class, unitId.longValue(), prodId.longValue()
+                        );
+                        if (!rates.isEmpty() && rates.get(0) != null) {
+                            conversionRate = rates.get(0).doubleValue();
+                        }
+                    } else if (unitName != null && !unitName.isBlank()) {
+                        List<BigDecimal> rates = jdbcTemplate.queryForList(
+                            "SELECT conversion_rate FROM product_units WHERE product_id = ? AND LOWER(unit_name) = LOWER(?) LIMIT 1",
+                            BigDecimal.class, prodId.longValue(), unitName.trim()
+                        );
+                        if (!rates.isEmpty() && rates.get(0) != null) {
+                            conversionRate = rates.get(0).doubleValue();
+                        } else {
+                            List<BigDecimal> convRates = jdbcTemplate.queryForList(
+                                "SELECT conversion_rate FROM product_unit_conversions WHERE product_id = ? AND LOWER(packaging_unit) = LOWER(?) LIMIT 1",
+                                BigDecimal.class, prodId.longValue(), unitName.trim()
+                            );
+                            if (!convRates.isEmpty() && convRates.get(0) != null) {
+                                conversionRate = convRates.get(0).doubleValue();
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {}
+
+                double baseRequiredQty = qty * conversionRate;
+
+                // BR-01: Tồn kho không bao giờ âm; phiếu xuất vượt số lượng khả dụng bị từ chối
+                Double availableQty = jdbcTemplate.queryForObject(
+                    "SELECT COALESCE(SUM(quantity), 0) FROM inventory WHERE product_id = ?",
+                    Double.class, prodId.longValue()
+                );
+                if (availableQty == null || availableQty < baseRequiredQty) {
+                    String pName = "ID " + prodId;
+                    try {
+                        pName = jdbcTemplate.queryForObject("SELECT name FROM products WHERE id = ?", String.class, prodId.longValue());
+                    } catch (Exception ignored) {}
+                    return ResponseEntity.badRequest().body(Map.of(
+                        "success", false,
+                        "error", "INSUFFICIENT_STOCK",
+                        "message", "Sản phẩm '" + pName + "' không đủ tồn kho khả dụng! Hiện có: " + (availableQty != null ? availableQty : 0) + ", cần xuất: " + baseRequiredQty
+                    ));
+                }
+            }
+        }
+
+        // BR-05: Xác định thanh toán / bán chịu
+        double paidAmount = finalAmount;
+        if (body.get("paidAmount") instanceof Number) {
+            paidAmount = Math.min(finalAmount, ((Number) body.get("paidAmount")).doubleValue());
+        }
+        String reqPayStatus = (String) body.getOrDefault("paymentStatus", "Paid");
+        if ("DEBT".equalsIgnoreCase(reqPayStatus) || "UNPAID".equalsIgnoreCase(reqPayStatus)) {
+            paidAmount = 0.0;
+        } else if ("PARTIAL".equalsIgnoreCase(reqPayStatus)) {
+            paidAmount = Math.min(paidAmount, finalAmount);
+        }
+        double remainingDebt = Math.max(0.0, finalAmount - paidAmount);
+        String paymentStatus = remainingDebt <= 0 ? "PAID" : (paidAmount > 0 ? "PARTIAL" : "UNPAID");
+
+        Long orderId = jdbcTemplate.queryForObject("""
+            INSERT INTO sale_orders (order_code, customer_id, user_id, total_amount, discount_amount, final_amount, paid_amount, status, notes, customer_name, payment_status, created_at, updated_at)
+            VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW()) RETURNING id
+        """, Long.class, orderCode, custId != null ? custId.longValue() : 1L, totalAmount, discountAmount, finalAmount, paidAmount, dbStatus, notes, custName, paymentStatus);
+
         if (lines != null && orderId != null) {
             for (Map<String, Object> line : lines) {
                 Number prodId = (Number) line.get("productId");
-                Number unitId = (Number) line.getOrDefault("unitId", 1);
+                Number unitId = (Number) line.get("unitId");
+                String unitName = (String) line.get("unitName");
                 double qty = line.get("quantity") != null ? ((Number) line.get("quantity")).doubleValue() : 1.0;
                 double price = line.get("unitPrice") != null ? ((Number) line.get("unitPrice")).doubleValue() : 0.0;
                 double lineTotal = qty * price;
@@ -542,19 +706,100 @@ public class GeneralCompatController {
                         VALUES (?, ?, ?, ?, ?, ?)
                     """, orderId, prodId.longValue(), qty, price, lineTotal, qty);
 
+                    // Xác định valid unit_id cho inventory_log (tránh lỗi foreign key constraint)
+                    Long validUnitId = null;
+                    if (unitId != null) {
+                        try {
+                            List<Long> uCheck = jdbcTemplate.queryForList("SELECT id FROM product_units WHERE id = ? AND product_id = ?", Long.class, unitId.longValue(), prodId.longValue());
+                            if (!uCheck.isEmpty()) validUnitId = uCheck.get(0);
+                        } catch (Exception ignored) {}
+                    }
+
+                    // BR-02: Quy đổi về đơn vị gốc
+                    double conversionRate = 1.0;
+                    try {
+                        if (validUnitId != null) {
+                            List<BigDecimal> rates = jdbcTemplate.queryForList("SELECT conversion_rate FROM product_units WHERE id = ?", BigDecimal.class, validUnitId);
+                            if (!rates.isEmpty() && rates.get(0) != null) conversionRate = rates.get(0).doubleValue();
+                        } else if (unitName != null && !unitName.isBlank()) {
+                            List<BigDecimal> rates = jdbcTemplate.queryForList(
+                                "SELECT conversion_rate FROM product_units WHERE product_id = ? AND LOWER(unit_name) = LOWER(?) LIMIT 1",
+                                BigDecimal.class, prodId.longValue(), unitName.trim()
+                            );
+                            if (!rates.isEmpty() && rates.get(0) != null) {
+                                conversionRate = rates.get(0).doubleValue();
+                            } else {
+                                List<BigDecimal> convRates = jdbcTemplate.queryForList(
+                                    "SELECT conversion_rate FROM product_unit_conversions WHERE product_id = ? AND LOWER(packaging_unit) = LOWER(?) LIMIT 1",
+                                    BigDecimal.class, prodId.longValue(), unitName.trim()
+                                );
+                                if (!convRates.isEmpty() && convRates.get(0) != null) {
+                                    conversionRate = convRates.get(0).doubleValue();
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                    double baseQty = qty * conversionRate;
+
                     if (isReturn) {
                         // Trả hàng -> Hoàn tồn kho
-                        jdbcTemplate.update("UPDATE inventory SET quantity = quantity + ?, updated_at = NOW() WHERE product_id = ?", qty, prodId.longValue());
-                        jdbcTemplate.update("INSERT INTO inventory_log (product_id, action_type, quantity_change, reference_note, created_at) VALUES (?, 'RETURN', ?, ?, NOW())",
-                                prodId.longValue(), qty, "Nhập hoàn trả kho theo đơn " + orderCode);
+                        int upd = jdbcTemplate.update("UPDATE inventory SET quantity = quantity + ?, updated_at = NOW() WHERE product_id = ?", baseQty, prodId.longValue());
+                        if (upd == 0) {
+                            jdbcTemplate.update("INSERT INTO inventory (product_id, location_id, quantity, created_at, updated_at) VALUES (?, 1, ?, NOW(), NOW())", prodId.longValue(), baseQty);
+                        }
+                        // BR-07: Ghi nhật ký kho cùng chứng từ nguồn
+                        jdbcTemplate.update("INSERT INTO inventory_log (product_id, action_type, quantity_change, unit_id, reference_note, created_at) VALUES (?, 'RETURN', ?, ?, ?, NOW())",
+                                prodId.longValue(), baseQty, validUnitId, "Nhập hoàn trả kho theo đơn " + orderCode);
                     } else {
-                        // Bán lẻ -> Trừ tồn kho
-                        jdbcTemplate.update("UPDATE inventory SET quantity = GREATEST(0, quantity - ?), updated_at = NOW() WHERE product_id = ?", qty, prodId.longValue());
-                        jdbcTemplate.update("INSERT INTO inventory_log (product_id, action_type, quantity_change, reference_note, created_at) VALUES (?, 'OUT', ?, ?, NOW())",
-                                prodId.longValue(), -qty, "Xuất kho bán hàng theo đơn " + orderCode);
+                        // Bán lẻ -> Trừ kho thực tế (không kẹp về 0 mà trừ theo batch)
+                        List<Map<String, Object>> invRows = jdbcTemplate.queryForList(
+                            "SELECT id, quantity FROM inventory WHERE product_id = ? AND quantity > 0 ORDER BY id ASC FOR UPDATE",
+                            prodId.longValue()
+                        );
+                        double remainingToDeduct = baseQty;
+                        for (Map<String, Object> inv : invRows) {
+                            if (remainingToDeduct <= 0) break;
+                            long invId = ((Number) inv.get("id")).longValue();
+                            double qtyInBatch = ((Number) inv.get("quantity")).doubleValue();
+                            double deduct = Math.min(qtyInBatch, remainingToDeduct);
+                            jdbcTemplate.update("UPDATE inventory SET quantity = quantity - ?, updated_at = NOW() WHERE id = ? AND quantity >= ?",
+                                    deduct, invId, deduct);
+                            remainingToDeduct -= deduct;
+                        }
+                        if (remainingToDeduct > 0.0001) {
+                            throw new IllegalStateException("Không thể trừ đủ tồn kho khả dụng cho sản phẩm ID " + prodId);
+                        }
+
+                        // BR-07: Ghi nhật ký kho cùng chứng từ nguồn
+                        jdbcTemplate.update("""
+                            INSERT INTO inventory_log (product_id, action_type, quantity_change, unit_id, user_id, reference_note, created_at)
+                            VALUES (?, 'OUT', ?, ?, 1, ?, NOW())
+                        """, prodId.longValue(), -baseQty, validUnitId, "Bán lẻ POS đơn: " + orderCode);
                     }
                 }
             }
+        }
+
+        // BR-05: Bán chịu tạo khoản phải thu có hạn thanh toán suy ra từ điều khoản công nợ
+        if (remainingDebt > 0 && custId != null && custId.longValue() > 0) {
+            int debtTermDays = 30;
+            try {
+                List<Integer> terms = jdbcTemplate.queryForList("SELECT debt_term_days FROM customers WHERE id = ?", Integer.class, custId.longValue());
+                if (!terms.isEmpty() && terms.get(0) != null) {
+                    debtTermDays = terms.get(0);
+                }
+            } catch (Exception ignored) {}
+
+            LocalDate dueDate = LocalDate.now().plusDays(debtTermDays);
+            try {
+                jdbcTemplate.update("""
+                    INSERT INTO partner_debts (
+                        partner_type, customer_id, order_id, total_amount, paid_amount,
+                        remaining_amount, due_date, status, notes, created_at, updated_at
+                    )
+                    VALUES ('CONTRACTOR', ?, ?, ?, ?, ?, ?::date, 'ACTIVE', ?, NOW(), NOW())
+                """, custId.longValue(), orderId, finalAmount, paidAmount, remainingDebt, dueDate.toString(), "Ghi nợ đơn hàng " + orderCode);
+            } catch (Exception ignored) {}
         }
 
         Map<String, Object> res = new HashMap<>();
@@ -565,9 +810,11 @@ public class GeneralCompatController {
         res.put("totalAmount", totalAmount);
         res.put("discountAmount", discountAmount);
         res.put("finalAmount", finalAmount);
+        res.put("paidAmount", paidAmount);
+        res.put("remainingAmount", remainingDebt);
         res.put("status", dbStatus);
         res.put("orderChannel", channel);
-        res.put("paymentStatus", "Paid");
+        res.put("paymentStatus", paymentStatus);
         res.put("notes", notes);
         res.put("createdAt", java.time.Instant.now().toString());
         res.put("updatedAt", java.time.Instant.now().toString());

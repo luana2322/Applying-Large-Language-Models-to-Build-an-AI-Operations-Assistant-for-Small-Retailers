@@ -120,7 +120,8 @@ export function LoginForm() {
       } else {
         localStorage.removeItem(REMEMBER_EMAIL_KEY)
       }
-      navigate("/dashboard")
+      const isOwnerOrAdmin = result.user.role === "Owner" || result.user.role === "Admin"
+      navigate(isOwnerOrAdmin ? "/dashboard" : "/today")
     } catch (err) {
       if (err instanceof ApiRequestError && err.status === 400 && err.body.details) {
         const d = err.body.details

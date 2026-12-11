@@ -1,0 +1,61 @@
+graph LR
+    subgraph Frontend_Features["Frontend Features"]
+        FE_AI["features/ai"]
+        FE_Orders["features/orders (POS)"]
+        FE_Inventory["features/inventory"]
+        FE_Finance["features/cashflow"]
+        FE_Products["features/product-management"]
+        FE_Settings["features/settings"]
+    end
+
+    subgraph Backend_Controllers["Backend Controllers"]
+        BE_Gateway["StoreChatGatewayController"]
+        BE_PosCtrl["RetailCheckoutCompatController"]
+        BE_OrderCtrl["OrderController / SaleOrderController"]
+        BE_InvCtrl["InventoryController / ReorderPlanner"]
+        BE_FinCtrl["CashFundController / ContractorDebt"]
+        BE_IntCtrl["InternalBusinessApiController"]
+    end
+
+    subgraph Backend_Services["Backend Domain Services"]
+        SVC_Sales["SalesService / CheckoutService"]
+        SVC_Inv["InventoryService / RestockService"]
+        SVC_Profit["ProfitService / ExpenseService"]
+        SVC_Ai["AiConversationService"]
+    end
+
+    subgraph AI_Modules["AI Service Modules"]
+        AI_Api["app/api/chat.py"]
+        AI_Orch["app/agent/orchestrator.py"]
+        AI_Router["app/agent/hybrid_router.py"]
+        AI_Tools["app/tools/*"]
+        AI_LLM["app/llm/provider_adapter.py"]
+        AI_Client["app/clients/business_api_client.py"]
+    end
+
+    %% Dependencies
+    FE_AI --> BE_Gateway
+    FE_Orders --> BE_PosCtrl
+    FE_Orders --> BE_OrderCtrl
+    FE_Inventory --> BE_InvCtrl
+    FE_Finance --> BE_FinCtrl
+
+    BE_Gateway --> SVC_Ai
+    BE_Gateway -.->|HTTP| AI_Api
+    BE_PosCtrl --> SVC_Sales
+    BE_OrderCtrl --> SVC_Sales
+    BE_InvCtrl --> SVC_Inv
+    BE_FinCtrl --> SVC_Profit
+
+    BE_IntCtrl --> SVC_Sales
+    BE_IntCtrl --> SVC_Inv
+    BE_IntCtrl --> SVC_Profit
+
+    AI_Api --> AI_Orch
+    AI_Orch --> AI_Router
+    AI_Orch --> AI_Tools
+    AI_Orch --> AI_LLM
+    AI_Orch --> AI_Client
+
+    AI_Client -.->|HTTP Tool Call| BE_IntCtrl
+

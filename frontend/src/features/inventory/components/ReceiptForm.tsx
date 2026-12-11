@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from "react"
-import { useForm, useFieldArray, FormProvider } from "react-hook-form"
+import { useForm, useFieldArray, FormProvider, useWatch } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Plus, X, Save, Send, ShoppingCart, Info, Trash2, CheckCircle2, XCircle, ChevronRight } from "lucide-react"
@@ -43,6 +43,7 @@ import {
   getProductListAllPages,
   type ProductListItemDto,
 } from "@/features/product-management/api/productsApi"
+import { getSupplierList } from "@/features/product-management/api/suppliersApi"
 import { receiptSchema, type ReceiptFormData } from "../receiptFormSchema"
 import { catalogCostForReceiptUnit } from "../receiptFormProductCost"
 import { ReceiptLineBatchExpiryFields } from "./ReceiptLineBatchExpiryFields"
@@ -62,14 +63,6 @@ interface ReceiptFormProps {
   /** Sau approve/reject thành công — vd. invalidate list + detail. */
   onAfterApproveOrReject?: (receiptId: number) => void | Promise<void>
 }
-
-const mockSuppliers = [
-  { id: 1, name: "Công ty TNHH Vinamilk" },
-  { id: 2, name: "Nhà phân phối PepsiCo" },
-  { id: 3, name: "Công ty Hàng Tiêu Dùng" },
-  { id: 4, name: "Công ty Masan" },
-  { id: 5, name: "Đại lý Unilever" },
-]
 
 function buildReceiptFormDefaultValues(receipt: StockReceipt | undefined): ReceiptFormData {
   if (receipt) {
@@ -191,6 +184,24 @@ export function ReceiptForm({
     staleTime: 60_000,
   })
 
+  const suppliersCatalogQ = useQuery({
+    queryKey: ["suppliers", "receipt-form"],
+    queryFn: () => getSupplierList({ page: 1, limit: 100, sort: "name:asc" }),
+    enabled: open,
+    staleTime: 60_000,
+  })
+
+  const supplierOptions = useMemo(() => {
+    const items = suppliersCatalogQ.data?.items ?? []
+    const mapped = items.map((s) => ({ id: s.id, name: s.name }))
+    if (receipt?.supplierId && !mapped.some((s) => s.id === receipt.supplierId)) {
+      mapped.push({ id: receipt.supplierId, name: receipt.supplierName || `NCC #${receipt.supplierId}` })
+    }
+    return mapped
+  }, [suppliersCatalogQ.data, receipt?.supplierId, receipt?.supplierName])
+
+  const [resolvedUnitsByProduct, setResolvedUnitsByProduct] = useState<Record<number, { unitId: number; unitName: string }>>({})
+
   useEffect(() => {
     if (!open || !productsCatalogQ.isError) {
       return
@@ -203,7 +214,12 @@ export function ReceiptForm({
     name: "details"
   })
 
-  const formValues = form.watch()
+  const watchedSupplierId = useWatch({ control: form.control, name: "supplierId" })
+  const watchedReceiptDate = useWatch({ control: form.control, name: "receiptDate" })
+  const watchedInvoiceNumber = useWatch({ control: form.control, name: "invoiceNumber" })
+  const watchedNotes = useWatch({ control: form.control, name: "notes" })
+  const watchedDetails = useWatch({ control: form.control, name: "details" }) ?? []
+
   const apiProductOptions = useMemo(
     () => (productsCatalogQ.data ?? []).map(mapProductListItemToOption),
     [productsCatalogQ.data],
@@ -212,7 +228,7 @@ export function ReceiptForm({
     () => mergeProductSelectOptions(apiProductOptions, receipt),
     [apiProductOptions, receipt],
   )
-  const totalAmount = useMemo(() => calculateReceiptTotal(formValues.details || []), [formValues.details])
+  const totalAmount = calculateReceiptTotal(watchedDetails)
 
   const submitWithMode = (saveMode: "draft" | "pending") =>
     form.handleSubmit(async (data) => {
@@ -300,8 +316,8 @@ export function ReceiptForm({
     <FormProvider {...form}>
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-[95vw] sm:max-w-[90vw] lg:max-w-7xl max-h-[92vh] flex flex-col p-0 overflow-hidden border-slate-200 shadow-3xl">
-        <DialogHeader className="p-6 pb-4 bg-slate-50/50 border-b border-slate-100 flex-none text-left">
-          <div className="flex items-center justify-between">
+        <DialogHeader className="p-6 pb-4 pr-12 bg-slate-50/50 border-b border-slate-100 flex-none text-left">
+          <div className="flex items-center justify-between gap-4">
             <div>
               <DialogTitle className="text-xl font-bold text-slate-900">
                 {receipt ? (isEditable ? `Sửa phiếu: ${receipt.receiptCode}` : `Chi tiết phiếu: ${receipt.receiptCode}`) : "Tạo mới phiếu nhập kho"}
@@ -314,9 +330,9 @@ export function ReceiptForm({
                     : "Điền đầy đủ các thông tin hóa đơn và chi tiết mặt hàng nhập kho."}
               </DialogDescription>
             </div>
-            <div className="text-right">
+            <div className="text-right shrink-0">
                 <p className="text-[10px] text-slate-500 uppercase font-black tracking-widest">Ước tính giá trị (VNĐ)</p>
-                <p className="text-2xl font-black text-slate-900">{formatCurrency(totalAmount)}</p>
+                <p className="text-2xl font-black text-slate-900 tabular-nums">{formatCurrency(totalAmount)}</p>
             </div>
           </div>
         </DialogHeader>
@@ -372,15 +388,15 @@ export function ReceiptForm({
                     <div className="space-y-1.5">
                     <label className={FORM_LABEL_CLASS}>Nhà cung cấp *</label>
                     <Select 
-                        value={form.watch("supplierId")?.toString() || ""} 
-                        onValueChange={(val) => form.setValue("supplierId", parseInt(val))}
-                        disabled={!isEditable}
+                        value={watchedSupplierId && watchedSupplierId > 0 ? watchedSupplierId.toString() : ""} 
+                        onValueChange={(val) => form.setValue("supplierId", parseInt(val, 10), { shouldValidate: true })}
+                        disabled={!isEditable || suppliersCatalogQ.isLoading}
                     >
                         <SelectTrigger className={cn(FORM_INPUT_CLASS, "w-full", FORM_FIELD_DISABLED_OPAQUE)}>
-                        <SelectValue placeholder="Chọn đối tác..." />
+                        <SelectValue placeholder={suppliersCatalogQ.isLoading ? "Đang tải NCC..." : "Chọn đối tác..."} />
                         </SelectTrigger>
                         <SelectContent>
-                        {mockSuppliers.map(s => (
+                        {supplierOptions.map(s => (
                             <SelectItem key={s.id} value={s.id.toString()}>{s.name}</SelectItem>
                         ))}
                         </SelectContent>
@@ -502,48 +518,52 @@ export function ReceiptForm({
                 </div>
               </div>
 
-              <div className="overflow-x-auto min-h-[300px]">
-                <Table className="border-collapse">
+              <div className="overflow-x-auto min-h-[280px]">
+                <Table className="w-full table-fixed border-collapse min-w-[980px]">
                   <TableHeader className="bg-slate-50/50">
                     <TableRow className="hover:bg-transparent">
-                      <TableHead className={cn(TABLE_HEAD_CLASS, "w-[50px] text-left")}>#</TableHead>
-                      <TableHead className={cn(TABLE_HEAD_CLASS, "min-w-[280px] text-left")}>Sản phẩm *</TableHead>
-                      <TableHead className={cn(TABLE_HEAD_CLASS, "w-[100px] text-left")}>ĐVT</TableHead>
-                      <TableHead className={cn(TABLE_HEAD_CLASS, "w-[120px] text-left")}>Số lượng *</TableHead>
-                      <TableHead className={cn(TABLE_HEAD_CLASS, "w-[150px] text-left")}>Đơn giá *</TableHead>
-                      <TableHead className={cn(TABLE_HEAD_CLASS, "w-[150px] text-left")}>Số lô</TableHead>
-                      <TableHead className={cn(TABLE_HEAD_CLASS, "w-[160px] text-left")}>Hạn sử dụng</TableHead>
-                      <TableHead className={cn(TABLE_HEAD_CLASS, "w-[150px] text-left")}>Thành tiền</TableHead>
-                      {isEditable && <TableHead className="w-[60px] text-left" />}
+                      <TableHead className={cn(TABLE_HEAD_CLASS, "w-[42px] text-center")}>#</TableHead>
+                      <TableHead className={cn(TABLE_HEAD_CLASS, "w-[230px] text-left")}>Sản phẩm *</TableHead>
+                      <TableHead className={cn(TABLE_HEAD_CLASS, "w-[74px] text-left")}>ĐVT</TableHead>
+                      <TableHead className={cn(TABLE_HEAD_CLASS, "w-[92px] text-left")}>Số lượng *</TableHead>
+                      <TableHead className={cn(TABLE_HEAD_CLASS, "w-[132px] text-left")}>Đơn giá *</TableHead>
+                      <TableHead className={cn(TABLE_HEAD_CLASS, "w-[185px] text-left")}>Số lô</TableHead>
+                      <TableHead className={cn(TABLE_HEAD_CLASS, "w-[140px] text-left")}>Hạn sử dụng</TableHead>
+                      <TableHead className={cn(TABLE_HEAD_CLASS, "w-[125px] text-right pr-3")}>Thành tiền</TableHead>
+                      {isEditable && <TableHead className="w-[46px] text-left" />}
                     </TableRow>
                   </TableHeader>
                   <TableBody className="divide-y divide-slate-100">
                     {fields.map((field, index) => {
-                      const detail = formValues.details[index]
+                      const detail = watchedDetails[index]
                       const product = productSelectOptions.find((p) => p.productId === detail?.productId)
-                      const lineTotal = (detail?.quantity || 0) * (detail?.costPrice || 0)
+                      const resolvedUnit = detail?.productId ? resolvedUnitsByProduct[detail.productId] : undefined
+                      const displayUnitName =
+                        resolvedUnit?.unitName ??
+                        (product?.unitName && product.unitName !== "—" ? product.unitName : undefined) ??
+                        receipt?.details?.find((rd) => rd.productId === detail?.productId)?.unitName ??
+                        "—"
+                      const lineTotal = (Number(detail?.quantity) || 0) * (Number(detail?.costPrice) || 0)
 
                       return (
-                        <TableRow key={field.id} className="hover:bg-slate-50/30 transition-colors group h-14">
-                          <TableCell className={cn("text-left", TABLE_CELL_MONO_CLASS)}>
+                        <TableRow key={field.id} className="hover:bg-slate-50/30 transition-colors group">
+                          <TableCell className={cn("text-center align-top pt-3.5", TABLE_CELL_MONO_CLASS)}>
                             {index + 1}
                           </TableCell>
-                          <TableCell className="px-2 py-1.5 focus-within:z-10">
+                          <TableCell className="px-1.5 py-2 align-top focus-within:z-10">
                             <Select
-                              value={detail?.productId?.toString() || ""}
+                              value={detail?.productId && detail.productId > 0 ? detail.productId.toString() : ""}
                               onValueChange={(val) => {
                                 const pid = parseInt(val, 10)
-                                form.setValue(`details.${index}.productId`, pid)
+                                form.setValue(`details.${index}.productId`, pid, { shouldValidate: true })
                                 form.setValue(`details.${index}.batchNumber`, "")
                                 form.setValue(`details.${index}.expiryDate`, "")
                                 const opt = productSelectOptions.find((p) => p.productId === pid)
-                                if (opt != null) {
+                                if (opt != null && opt.unitId > 0) {
                                   form.setValue(`details.${index}.unitId`, opt.unitId)
                                 } else {
-                                  const uid = catalogUnitForProduct(pid)
-                                  if (uid != null) {
-                                    form.setValue(`details.${index}.unitId`, uid)
-                                  }
+                                  const uid = catalogUnitForProduct(pid) ?? 1
+                                  form.setValue(`details.${index}.unitId`, uid)
                                 }
                                 void (async () => {
                                   try {
@@ -552,20 +572,21 @@ export function ReceiptForm({
                                       queryFn: () => getProductById(pid),
                                       staleTime: 60_000,
                                     })
-                                    let unitId = opt?.unitId ?? catalogUnitForProduct(pid) ?? 0
-                                    if (unitId <= 0) {
-                                      unitId =
-                                        productDetail.units?.find((u) => u.isBaseUnit)?.id ??
-                                        productDetail.units?.[0]?.id ??
-                                        0
-                                    }
-                                    if (unitId > 0) {
-                                      form.setValue(`details.${index}.unitId`, unitId)
-                                      form.setValue(
-                                        `details.${index}.costPrice`,
-                                        catalogCostForReceiptUnit(productDetail, unitId),
-                                      )
-                                    }
+                                    const baseUnit =
+                                      productDetail.units?.find((u) => u.isBaseUnit) ??
+                                      productDetail.units?.[0]
+                                    const unitId = baseUnit?.id ?? opt?.unitId ?? 1
+                                    const unitName = baseUnit?.unitName ?? "Cái"
+                                    setResolvedUnitsByProduct((prev) => ({
+                                      ...prev,
+                                      [pid]: { unitId, unitName },
+                                    }))
+                                    form.setValue(`details.${index}.unitId`, unitId, { shouldValidate: true })
+                                    form.setValue(
+                                      `details.${index}.costPrice`,
+                                      catalogCostForReceiptUnit(productDetail, unitId),
+                                      { shouldValidate: true },
+                                    )
                                   } catch {
                                     /* giữ đơn giá hiện tại / nhập tay */
                                   }
@@ -576,17 +597,17 @@ export function ReceiptForm({
                               <SelectTrigger
                                 className={cn(
                                   FORM_INPUT_CLASS,
-                                  "h-10 w-full min-w-0 text-left group-hover:bg-white focus:bg-white transition-all shadow-none",
+                                  "h-9 w-full max-w-full min-w-0 overflow-hidden text-left group-hover:bg-white focus:bg-white transition-all shadow-none [&>span]:truncate",
                                   FORM_FIELD_DISABLED_OPAQUE,
                                 )}
                               >
                                 <SelectValue
                                   placeholder={
-                                    productsCatalogQ.isLoading ? "Đang tải danh sách sản phẩm…" : "Chọn sản phẩm…"
+                                    productsCatalogQ.isLoading ? "Đang tải SP…" : "Chọn sản phẩm…"
                                   }
                                 />
                               </SelectTrigger>
-                              <SelectContent>
+                              <SelectContent className="max-w-[360px]">
                                 {productSelectOptions.map((p) => (
                                   <SelectItem key={p.productId} value={p.productId.toString()}>
                                     <div className="flex flex-col text-left">
@@ -598,31 +619,33 @@ export function ReceiptForm({
                               </SelectContent>
                             </Select>
                           </TableCell>
-                          <TableCell className="text-left">
-                             <span className={cn(TABLE_CELL_SECONDARY_CLASS, "inline-block w-full bg-slate-50 px-2 py-1 text-left")}>
-                                {product?.unitName || "—"}
+                          <TableCell className="px-1.5 py-2 align-top text-left">
+                             <span className={cn(TABLE_CELL_SECONDARY_CLASS, "inline-flex h-9 items-center w-full rounded bg-slate-50 px-2 text-left text-xs truncate")}>
+                                {displayUnitName}
                              </span>
                           </TableCell>
-                          <TableCell className="px-1 text-left">
+                          <TableCell className="px-1.5 py-2 align-top text-left">
                             <Input
                               type="number"
+                              min={1}
                               {...form.register(`details.${index}.quantity`, { valueAsNumber: true })}
                               disabled={!isEditable}
                               className={cn(
                                 FORM_INPUT_CLASS,
-                                "h-10 text-left group-hover:bg-white focus:bg-white",
+                                "h-9 w-full px-2 text-left tabular-nums group-hover:bg-white focus:bg-white",
                                 FORM_FIELD_DISABLED_OPAQUE,
                               )}
                             />
                           </TableCell>
-                          <TableCell className="px-1 text-left">
+                          <TableCell className="px-1.5 py-2 align-top text-left">
                             <Input
                               type="number"
+                              min={0}
                               {...form.register(`details.${index}.costPrice`, { valueAsNumber: true })}
                               disabled={!isEditable}
                               className={cn(
                                 FORM_INPUT_CLASS,
-                                "h-10 text-left group-hover:bg-white focus:bg-white",
+                                "h-9 w-full px-2 text-left tabular-nums group-hover:bg-white focus:bg-white",
                                 FORM_FIELD_DISABLED_OPAQUE,
                               )}
                             />
@@ -633,18 +656,18 @@ export function ReceiptForm({
                             isEditable={isEditable}
                             dialogOpen={open}
                           />
-                          <TableCell className="pr-2 text-left">
-                             <span className={cn(TABLE_CELL_NUMBER_CLASS, "text-left")}>{formatCurrency(lineTotal)}</span>
+                          <TableCell className="pr-3 py-2 align-top text-right whitespace-nowrap">
+                             <span className={cn(TABLE_CELL_NUMBER_CLASS, "inline-flex h-9 items-center justify-end tabular-nums")}>{formatCurrency(lineTotal)}</span>
                           </TableCell>
                           
                           {isEditable && (
-                            <TableCell className="w-[60px] text-left">
+                            <TableCell className="w-[46px] py-2 align-top text-center">
                               <Button
                                 type="button"
                                 variant="ghost"
                                 size="icon"
                                 onClick={() => remove(index)}
-                                className="h-8 w-8 text-slate-300 hover:text-red-500 hover:bg-red-50 rounded-full opacity-0 group-hover:opacity-100 transition-all"
+                                className="h-9 w-9 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-full transition-all"
                               >
                                 <Trash2 className="h-4 w-4" />
                               </Button>
@@ -684,23 +707,23 @@ export function ReceiptForm({
                   <div className="space-y-0.5">
                     <p className="text-xs text-slate-500 uppercase font-semibold tracking-wide">Nhà cung cấp</p>
                     <p className="font-medium text-slate-900">
-                      {mockSuppliers.find((s) => s.id === formValues.supplierId)?.name ?? `ID: ${formValues.supplierId}`}
+                      {supplierOptions.find((s) => s.id === watchedSupplierId)?.name ?? `ID: ${watchedSupplierId}`}
                     </p>
                   </div>
                   <div className="space-y-0.5">
                     <p className="text-xs text-slate-500 uppercase font-semibold tracking-wide">Ngày nhập</p>
-                    <p className="font-medium text-slate-900">{formValues.receiptDate}</p>
+                    <p className="font-medium text-slate-900">{watchedReceiptDate}</p>
                   </div>
-                  {formValues.invoiceNumber && (
+                  {watchedInvoiceNumber && (
                     <div className="space-y-0.5">
                       <p className="text-xs text-slate-500 uppercase font-semibold tracking-wide">Số hóa đơn</p>
-                      <p className="font-mono text-slate-900">{formValues.invoiceNumber}</p>
+                      <p className="font-mono text-slate-900">{watchedInvoiceNumber}</p>
                     </div>
                   )}
-                  {formValues.notes && (
+                  {watchedNotes && (
                     <div className="space-y-0.5 col-span-2">
                       <p className="text-xs text-slate-500 uppercase font-semibold tracking-wide">Ghi chú</p>
-                      <p className="text-slate-700">{formValues.notes}</p>
+                      <p className="text-slate-700">{watchedNotes}</p>
                     </div>
                   )}
                 </div>
@@ -709,14 +732,14 @@ export function ReceiptForm({
                     Hàng hóa ({fields.length} dòng)
                   </p>
                   <div className="space-y-2 max-h-48 overflow-y-auto">
-                    {formValues.details.map((d, i) => {
+                    {watchedDetails.map((d, i) => {
                       const prod = productSelectOptions.find((p) => p.productId === d.productId)
-                      const lineTotal = (d.quantity || 0) * (d.costPrice || 0)
+                      const lineTotal = (Number(d.quantity) || 0) * (Number(d.costPrice) || 0)
                       return (
                         <div key={i} className="flex items-center justify-between gap-3 text-sm bg-slate-50 rounded-lg px-3 py-2">
                           <span className="truncate font-medium text-slate-800">{prod?.name ?? `SP #${d.productId}`}</span>
                           <span className="shrink-0 text-slate-600 tabular-nums">
-                            {d.quantity} × {formatCurrency(d.costPrice)} = <span className="font-semibold text-slate-900">{formatCurrency(lineTotal)}</span>
+                            {Number(d.quantity) || 0} × {formatCurrency(Number(d.costPrice) || 0)} = <span className="font-semibold text-slate-900">{formatCurrency(lineTotal)}</span>
                           </span>
                         </div>
                       )
@@ -724,7 +747,7 @@ export function ReceiptForm({
                   </div>
                   <div className="mt-3 flex justify-end">
                     <p className="text-base font-bold text-slate-900">
-                      Tổng: <span className="text-xl">{formatCurrency(totalAmount)}</span>
+                      Tổng: <span className="text-xl tabular-nums">{formatCurrency(totalAmount)}</span>
                     </p>
                   </div>
                 </div>

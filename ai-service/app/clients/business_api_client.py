@@ -11,7 +11,7 @@ class BusinessApiClient:
         self.base_url = (base_url or settings.business_api_base_url).rstrip("/")
         self.internal_token = settings.internal_auth_token
 
-    async def execute_tool(self, tool_name: str, arguments: Dict[str, Any], store_id: str) -> ToolResult:
+    async def execute_tool(self, tool_name: str, arguments: Dict[str, Any], store_id: str, user_role: Optional[str] = None, user_id: Optional[str] = None) -> ToolResult:
         endpoint_map = {
             "get_sales_summary": "/sales-summary",
             "get_profit_summary": "/profit-summary",
@@ -40,6 +40,10 @@ class BusinessApiClient:
             "X-Internal-Token": self.internal_token,
             "X-Store-Id": str(store_id),
         }
+        if user_role:
+            headers["X-User-Role"] = str(user_role)
+        if user_id:
+            headers["X-User-Id"] = str(user_id)
 
         try:
             async with httpx.AsyncClient(timeout=settings.tool_timeout_seconds) as client:

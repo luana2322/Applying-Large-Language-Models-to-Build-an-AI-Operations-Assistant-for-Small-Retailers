@@ -1,5 +1,7 @@
 package com.retail.assistant.controller.system;
 
+import com.retail.assistant.security.RoleCheckUtils;
+import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
@@ -27,8 +29,12 @@ public class DashboardRichController {
             @RequestParam(defaultValue = "7") int trendDays,
             @RequestParam(defaultValue = "5") int recentLimit,
             @RequestParam(defaultValue = "5") int topCustomerLimit,
-            @RequestParam(defaultValue = "5") int alertLimit
+            @RequestParam(defaultValue = "5") int alertLimit,
+            HttpServletRequest request
     ) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền xem Dashboard doanh thu & lãi lỗ!");
+        }
         // 1. CHỈ SỐ TÀI CHÍNH HÔM NAY TỪ DATABASE
         double todayRevenue = 0.0;
         double yesterdayRevenue = 0.0;
@@ -123,11 +129,11 @@ public class DashboardRichController {
         double wholesaleRev = 0.0;
         try {
             Double rRev = jdbcTemplate.queryForObject(
-                "SELECT COALESCE(SUM(final_amount), 0) FROM sale_orders WHERE order_channel = 'Retail' OR order_channel IS NULL",
+                "SELECT COALESCE(SUM(final_amount), 0) FROM sale_orders WHERE project_id IS NULL",
                 Double.class
             );
             Double wRev = jdbcTemplate.queryForObject(
-                "SELECT COALESCE(SUM(final_amount), 0) FROM sale_orders WHERE order_channel = 'Wholesale'",
+                "SELECT COALESCE(SUM(final_amount), 0) FROM sale_orders WHERE project_id IS NOT NULL",
                 Double.class
             );
             retailRev = rRev != null ? rRev : 0.0;
@@ -192,7 +198,7 @@ public class DashboardRichController {
         List<Map<String, Object>> recentOrders = new ArrayList<>();
         try {
             String roSql = """
-                SELECT id, order_code, order_channel, customer_name, final_amount, status, created_at
+                SELECT id, order_code, project_id, customer_name, final_amount, status, created_at
                 FROM sale_orders
                 ORDER BY id DESC
                 LIMIT ?
@@ -202,7 +208,7 @@ public class DashboardRichController {
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("id", r.get("id"));
                 m.put("orderCode", r.get("order_code"));
-                m.put("orderChannel", r.get("order_channel") != null ? r.get("order_channel") : "Retail");
+                m.put("orderChannel", r.get("project_id") != null ? "Wholesale" : "Retail");
                 m.put("customerName", r.get("customer_name") != null ? r.get("customer_name") : "Khách lẻ tại quầy");
                 m.put("finalAmount", r.get("final_amount"));
                 m.put("status", r.get("status") != null ? r.get("status") : "Delivered");

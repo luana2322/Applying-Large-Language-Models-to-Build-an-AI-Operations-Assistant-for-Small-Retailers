@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react"
+import React, { useState, useEffect, useRef } from "react"
 import {
   Dialog,
   DialogContent,
@@ -40,10 +40,35 @@ function todayIso() {
   return new Date().toISOString().slice(0, 10)
 }
 
+function formatSuggestionLabel(amount: number): string {
+  if (amount >= 1_000_000 && amount % 1_000_000 === 0) {
+    return `${amount / 1_000_000} triệu`
+  }
+  return formatCurrency(amount)
+}
+
+/** Gợi ý các mức thanh toán một phần phổ biến (< công nợ còn lại). */
+function buildSuggestedAmounts(remaining: number): number[] {
+  if (remaining <= 0) return []
+  const candidates = [500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 20_000_000]
+  const valid = candidates.filter((v) => v < remaining)
+  if (valid.length >= 2) {
+    return valid.slice(-2)
+  }
+  if (valid.length === 1) {
+    const half = Math.floor(remaining * 0.5)
+    return half > 0 && half !== valid[0] && half < remaining ? [valid[0], half] : valid
+  }
+  const half = Math.floor(remaining * 0.5)
+  return half > 0 && half < remaining ? [half] : []
+}
+
 export function DebtDetailDialog({ debt, isOpen, onClose, onPaymentRecorded }: DebtDetailDialogProps) {
   const [payAmount, setPayAmount] = useState("")
   const [payFundId, setPayFundId] = useState<string>("")
   const [payDate, setPayDate] = useState(todayIso())
+  const [payNotes, setPayNotes] = useState("")
+  const payAmountInputRef = useRef<HTMLInputElement>(null)
 
   const fundsQuery = useCashFundsList()
   const funds = fundsQuery.data?.items ?? []
@@ -53,10 +78,11 @@ export function DebtDetailDialog({ debt, isOpen, onClose, onPaymentRecorded }: D
 
   const recordMutation = useRecordDebtPayment(debt?.id ?? 0)
 
-  // Khi dialog mở hoặc debt thay đổi → reset form + chọn quỹ mặc định
+  // Phương án 3: Luôn để trống ô số tiền khi mở dialog để Staff chủ động nhập hoặc bấm gợi ý
   useEffect(() => {
     if (!isOpen) return
-    setPayAmount(debt && debt.remainingAmount > 0 ? String(debt.remainingAmount) : "")
+    setPayAmount("")
+    setPayNotes("")
     setPayDate(todayIso())
     const defaultFund = funds.find((f) => f.isDefault && f.isActive) ?? funds.find((f) => f.isActive)
     setPayFundId(defaultFund ? String(defaultFund.id) : "")
@@ -73,13 +99,15 @@ export function DebtDetailDialog({ debt, isOpen, onClose, onPaymentRecorded }: D
 
   const remaining = debt.remainingAmount
   const paymentCopy = getDebtPaymentCopy(debt)
+  const suggestedAmounts = buildSuggestedAmounts(remaining)
   const parsedAmount = parseFloat(payAmount)
   const isAmountValid = Number.isFinite(parsedAmount) && parsedAmount > 0 && parsedAmount <= remaining
   const amountError =
     payAmount !== "" && !Number.isFinite(parsedAmount) ? "Số tiền không hợp lệ"
-    : Number.isFinite(parsedAmount) && parsedAmount <= 0 ? "Số tiền phải lớn hơn 0"
-    : Number.isFinite(parsedAmount) && parsedAmount > remaining ? `Số tiền vượt quá nợ còn lại (${formatCurrency(remaining)})`
-    : null
+      : Number.isFinite(parsedAmount) && parsedAmount <= 0 ? "Số tiền phải lớn hơn 0"
+        : Number.isFinite(parsedAmount) && parsedAmount > remaining
+          ? `Vượt quá công nợ hiện tại (${formatCurrency(remaining)}). Phần tiền thừa không được ghi nhận thanh toán công nợ.`
+          : null
 
   const canSubmit = isAmountValid && !recordMutation.isPending && debt.status !== "Cleared"
 
@@ -92,9 +120,11 @@ export function DebtDetailDialog({ debt, isOpen, onClose, onPaymentRecorded }: D
         amount: parsedAmount,
         fundId: fundIdNum,
         paidOn: payDate || todayIso(),
+        notes: payNotes.trim() || null,
       })
       toast.success(paymentCopy.successMessage)
       setPayAmount("")
+      setPayNotes("")
       if (onPaymentRecorded) onPaymentRecorded(debt.id)
     } catch (e) {
       toastApiError(e, paymentCopy.errorMessage)
@@ -103,17 +133,17 @@ export function DebtDetailDialog({ debt, isOpen, onClose, onPaymentRecorded }: D
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-4xl p-0 overflow-hidden border-slate-200 shadow-xl rounded-2xl text-slate-900 max-h-[90vh] overflow-y-auto">
-        <DialogHeader className="p-8 pb-6 bg-slate-50/50 border-b border-slate-100">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
-            <div className="text-left">
-              <div className="flex items-center gap-3 mb-2">
+      <DialogContent className="w-[95vw] sm:max-w-3xl lg:max-w-4xl p-0 overflow-hidden border-slate-200 shadow-xl rounded-2xl text-slate-900 max-h-[90vh] overflow-y-auto">
+        <DialogHeader className="p-6 sm:p-8 sm:pb-6 pr-12 bg-slate-50/50 border-b border-slate-100">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="text-left min-w-0">
+              <div className="flex flex-wrap items-center gap-3 mb-2">
                 <StatusBadge status={
                   debt.status === "InDebt" ? "Active_debt"
-                  : debt.status === "Partial" ? "Partial_debt"
-                  : debt.status
+                    : debt.status === "Partial" ? "Partial_debt"
+                      : debt.status
                 } />
-                <span className="text-xs font-mono text-slate-400">Mã công nợ: {debt.debtCode}</span>
+                <span className="text-xs font-mono text-slate-400 whitespace-nowrap">Mã công nợ: {debt.debtCode}</span>
               </div>
               <DialogTitle className="text-2xl font-black tracking-tight text-slate-900 uppercase">
                 CHI TIẾT CÔNG NỢ
@@ -123,26 +153,202 @@ export function DebtDetailDialog({ debt, isOpen, onClose, onPaymentRecorded }: D
               </DialogDescription>
             </div>
 
-            <div className="flex items-center gap-4 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-                <div className="h-10 w-10 rounded-xl flex items-center justify-center bg-slate-900 text-white">
-                   <Scale size={20} />
-                </div>
-                <div className="text-right">
-                    <p className="text-[10px] text-slate-500 uppercase tracking-widest font-black">Nợ còn lại</p>
-                    <p className={cn(
-                      "text-xl font-black tracking-tight",
-                      debt.status === "Cleared" ? "text-emerald-600" : "text-rose-600"
-                    )}>
-                        {formatCurrency(remaining)}
-                    </p>
-                </div>
+            <div className="flex items-center gap-4 bg-white px-5 py-3.5 rounded-xl border border-slate-200 shadow-sm shrink-0">
+              <div className="h-10 w-10 rounded-xl flex items-center justify-center bg-slate-900 text-white shrink-0">
+                <Scale size={20} />
+              </div>
+              <div className="text-right">
+                <p className="text-[10px] text-slate-500 uppercase tracking-widest font-black">Nợ còn lại</p>
+                <p className={cn(
+                  "text-xl font-black tracking-tight whitespace-nowrap",
+                  debt.status === "Cleared" ? "text-emerald-600" : "text-rose-600"
+                )}>
+                  {formatCurrency(remaining)}
+                </p>
+              </div>
             </div>
           </div>
         </DialogHeader>
 
-        <div className="p-8 pt-6 space-y-10">
+        <div className="p-8 pt-6 space-y-8">
+          {/* ── Ghi trả nợ (đặt lên đầu để thao tác thu/trả nợ ngay lập tức) ── */}
+          {debt.status !== "Cleared" && (
+            <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white">
+              <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 bg-slate-50 border-b border-slate-100">
+                <div className="flex items-center gap-3">
+                  <div className="h-8 w-8 rounded-lg flex items-center justify-center bg-slate-900 text-white shrink-0">
+                    <CreditCard size={16} />
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-black uppercase tracking-widest text-slate-500">
+                      {debt.partnerType === "Customer" ? "Thanh toán công nợ" : "Thao tác"}
+                    </p>
+                    <p className="text-sm font-black text-slate-900">{paymentCopy.panelTitle}</p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {suggestedAmounts.map((amt) => (
+                    <button
+                      key={amt}
+                      type="button"
+                      onClick={() => setPayAmount(String(amt))}
+                      className={cn(
+                        "px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors",
+                        parsedAmount === amt
+                          ? "bg-slate-900 text-white border-slate-900"
+                          : "bg-white text-slate-700 border-slate-200 hover:border-slate-400",
+                      )}
+                    >
+                      {formatSuggestionLabel(amt)}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setPayAmount(String(remaining))}
+                    className={cn(
+                      "px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors",
+                      parsedAmount === remaining
+                        ? "bg-emerald-600 text-white border-emerald-600"
+                        : "bg-emerald-50 text-emerald-700 border-emerald-200 hover:border-emerald-400",
+                    )}
+                  >
+                    Thanh toán tất cả
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-6 space-y-5">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
+                  {/* Số tiền */}
+                  <div className="md:col-span-4 space-y-2">
+                    <Label className={cn(FORM_LABEL_CLASS, "flex items-center gap-1.5 whitespace-nowrap")}>
+                      <DollarSign size={12} /> Số tiền thanh toán
+                    </Label>
+                    <Input
+                      ref={payAmountInputRef}
+                      type="number"
+                      min={1}
+                      max={remaining}
+                      step="any"
+                      value={payAmount}
+                      onChange={(e) => setPayAmount(e.target.value)}
+                      placeholder="Nhập số tiền khách trả..."
+                      className={cn(FORM_INPUT_CLASS, "h-12 font-bold tabular-nums", amountError && "border-rose-400 focus:border-rose-500")}
+                    />
+                    {amountError && (
+                      <p className="text-xs text-rose-600 flex items-start gap-1 mt-1">
+                        <AlertCircle size={12} className="shrink-0 mt-0.5" /> <span>{amountError}</span>
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Quỹ */}
+                  <div className="md:col-span-5 space-y-2">
+                    <Label className={cn(FORM_LABEL_CLASS, "flex items-center gap-1.5 whitespace-nowrap")}>
+                      <Wallet size={12} /> Phương thức / Quỹ nhận
+                    </Label>
+                    <Select value={payFundId} onValueChange={setPayFundId}>
+                      <SelectTrigger className={cn(FORM_INPUT_CLASS, "h-12 data-[size=default]:h-12 font-medium w-full [&>span]:truncate")}>
+                        <SelectValue placeholder={fundsQuery.isPending ? "Đang tải..." : "Chọn quỹ (tùy chọn)"} />
+                      </SelectTrigger>
+                      <SelectContent className="rounded-xl border-slate-200 shadow-xl">
+                        <SelectItem value="none">Không chọn quỹ</SelectItem>
+                        {funds.filter((f) => f.isActive).map((f) => (
+                          <SelectItem key={f.id} value={String(f.id)}>
+                            {f.name} {f.isDefault ? "(Mặc định)" : ""}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  {/* Ngày trả */}
+                  <div className="md:col-span-3 space-y-2">
+                    <Label className={cn(FORM_LABEL_CLASS, "flex items-center gap-1.5 whitespace-nowrap")}>
+                      <Calendar size={12} /> Ngày trả
+                    </Label>
+                    <Input
+                      type="date"
+                      value={payDate}
+                      onChange={(e) => setPayDate(e.target.value)}
+                      className={cn(FORM_INPUT_CLASS, "h-12 font-medium")}
+                    />
+                  </div>
+                </div>
+
+                {/* Ghi chú thanh toán */}
+                <div className="space-y-2">
+                  <Label className={cn(FORM_LABEL_CLASS, "flex items-center gap-1.5 whitespace-nowrap")}>
+                    <FileText size={12} /> Ghi chú giao dịch (tùy chọn)
+                  </Label>
+                  <Input
+                    value={payNotes}
+                    onChange={(e) => setPayNotes(e.target.value)}
+                    placeholder="VD: Khách trả trước tiền mặt đợt 1..."
+                    maxLength={250}
+                    className={cn(FORM_INPUT_CLASS, "h-11")}
+                  />
+                </div>
+
+                {/* Bảng đối chiếu realtime trước khi xác nhận */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 grid grid-cols-1 sm:grid-cols-3 gap-4 items-center">
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Công nợ hiện tại</p>
+                    <p className="text-base font-black text-slate-900 tabular-nums">{formatCurrency(remaining)}</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Số tiền thanh toán</p>
+                    <p className="text-base font-black text-blue-600 tabular-nums">
+                      {Number.isFinite(parsedAmount) && parsedAmount > 0 ? formatCurrency(parsedAmount) : "—"}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Công nợ còn lại</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className={cn(
+                        "text-base font-black tabular-nums",
+                        isAmountValid && remaining - parsedAmount === 0 ? "text-emerald-600" : "text-rose-600",
+                      )}>
+                        {isAmountValid ? formatCurrency(remaining - parsedAmount) : formatCurrency(remaining)}
+                      </p>
+                      {isAmountValid && (
+                        <span className={cn(
+                          "px-2 py-0.5 rounded-full text-[11px] font-bold",
+                          remaining - parsedAmount === 0
+                            ? "bg-emerald-100 text-emerald-700"
+                            : "bg-amber-100 text-amber-800",
+                        )}>
+                          {remaining - parsedAmount === 0 ? "Tất toán toàn bộ" : "Thanh toán một phần"}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="px-6 pb-6 flex items-center justify-between gap-4">
+                <p className="text-xs text-slate-400">
+                  Sau khi xác nhận, giao dịch sẽ khóa sổ và không cho sửa trực tiếp.
+                </p>
+                <div className="ml-auto shrink-0">
+                  <Button
+                    disabled={!canSubmit}
+                    onClick={handleRecord}
+                    className="h-11 px-8 font-black bg-slate-900 hover:bg-slate-800 text-white rounded-xl shadow-lg shadow-slate-200 uppercase tracking-widest text-xs"
+                  >
+                    {recordMutation.isPending ? (
+                      <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Đang ghi...</>
+                    ) : (
+                      <><CreditCard className="mr-2" size={16} /> {paymentCopy.actionLabel}</>
+                    )}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* ── Thông tin khoản nợ ── */}
-          <div className="grid grid-cols-2 gap-x-10 gap-y-7">
+          <div className="grid grid-cols-2 gap-x-10 gap-y-6">
             {/* Row 1 */}
             <div className="space-y-2">
               <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400 flex items-center gap-2 px-1">
@@ -202,110 +408,14 @@ export function DebtDetailDialog({ debt, isOpen, onClose, onPaymentRecorded }: D
 
             {/* Row 4 - Full Description */}
             <div className="col-span-2 space-y-2">
-                <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400 flex items-center gap-2 px-1">
-                    <FileText size={12} /> Nội dung diễn giải chi tiết
-                </Label>
-                <div className="p-5 bg-slate-50/50 border border-slate-100 rounded-2xl font-medium text-slate-700 shadow-sm min-h-[100px] leading-relaxed italic">
-                    {debt.notes || "Không có diễn giải chi tiết cho khoản nợ này."}
-                </div>
+              <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400 flex items-center gap-2 px-1">
+                <FileText size={12} /> Nội dung diễn giải chi tiết
+              </Label>
+              <div className="p-5 bg-slate-50/50 border border-slate-100 rounded-2xl font-medium text-slate-700 shadow-sm min-h-[100px] leading-relaxed italic">
+                {debt.notes || "Không có diễn giải chi tiết cho khoản nợ này."}
+              </div>
             </div>
           </div>
-
-          {/* ── Ghi trả nợ ── */}
-          {debt.status !== "Cleared" && (
-            <div className="border border-slate-200 rounded-2xl overflow-hidden">
-              <div className="flex items-center gap-3 px-6 py-4 bg-slate-50 border-b border-slate-100">
-                <div className="h-8 w-8 rounded-lg flex items-center justify-center bg-slate-900 text-white shrink-0">
-                  <CreditCard size={16} />
-                </div>
-                <div>
-                  <p className="text-[11px] font-black uppercase tracking-widest text-slate-500">Thao tác</p>
-                  <p className="text-sm font-black text-slate-900">{paymentCopy.panelTitle}</p>
-                </div>
-              </div>
-
-              <div className="p-6 grid grid-cols-1 md:grid-cols-3 gap-5">
-                {/* Số tiền */}
-                <div className="space-y-2">
-                  <Label className={cn(FORM_LABEL_CLASS, "flex items-center gap-1.5")}>
-                    <DollarSign size={12} /> Số tiền
-                  </Label>
-                  <Input
-                    type="number"
-                    min={1}
-                    max={remaining}
-                    step="any"
-                    value={payAmount}
-                    onChange={(e) => setPayAmount(e.target.value)}
-                    placeholder={`Tối đa ${formatCurrency(remaining)}`}
-                    className={cn(FORM_INPUT_CLASS, "h-12 font-bold", amountError && "border-rose-400 focus:border-rose-500")}
-                  />
-                  {amountError && (
-                    <p className="text-xs text-rose-600 flex items-center gap-1 mt-1">
-                      <AlertCircle size={12} /> {amountError}
-                    </p>
-                  )}
-                </div>
-
-                {/* Quỹ */}
-                <div className="space-y-2">
-                  <Label className={cn(FORM_LABEL_CLASS, "flex items-center gap-1.5")}>
-                    <Wallet size={12} /> Quỹ
-                  </Label>
-                  <Select value={payFundId} onValueChange={setPayFundId}>
-                    <SelectTrigger className={cn(FORM_INPUT_CLASS, "h-12 font-medium w-full")}>
-                      <SelectValue placeholder={fundsQuery.isPending ? "Đang tải..." : "Chọn quỹ (tùy chọn)"} />
-                    </SelectTrigger>
-                    <SelectContent className="rounded-xl border-slate-200 shadow-xl">
-                      <SelectItem value="none">Không chọn quỹ</SelectItem>
-                      {funds.filter((f) => f.isActive).map((f) => (
-                        <SelectItem key={f.id} value={String(f.id)}>
-                          {f.name} {f.isDefault ? "(Mặc định)" : ""}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                {/* Ngày trả */}
-                <div className="space-y-2">
-                  <Label className={cn(FORM_LABEL_CLASS, "flex items-center gap-1.5")}>
-                    <Calendar size={12} /> Ngày trả
-                  </Label>
-                  <Input
-                    type="date"
-                    value={payDate}
-                    onChange={(e) => setPayDate(e.target.value)}
-                    className={cn(FORM_INPUT_CLASS, "h-12 font-medium")}
-                  />
-                </div>
-              </div>
-
-              <div className="px-6 pb-6 flex items-center justify-between gap-4">
-                {Number.isFinite(parsedAmount) && parsedAmount > 0 && parsedAmount <= remaining && (
-                  <p className="text-xs text-slate-500 font-medium">
-                    Sau khi trả: còn lại{" "}
-                    <span className={cn("font-black", remaining - parsedAmount === 0 ? "text-emerald-600" : "text-rose-600")}>
-                      {formatCurrency(remaining - parsedAmount)}
-                    </span>
-                  </p>
-                )}
-                <div className="ml-auto">
-                  <Button
-                    disabled={!canSubmit}
-                    onClick={handleRecord}
-                    className="px-8 font-black bg-slate-900 hover:bg-slate-800 text-white rounded-xl shadow-lg shadow-slate-200 uppercase tracking-widest text-xs"
-                  >
-                    {recordMutation.isPending ? (
-                      <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Đang ghi...</>
-                    ) : (
-                      <><CreditCard className="mr-2" size={16} /> {paymentCopy.actionLabel}</>
-                    )}
-                  </Button>
-                </div>
-              </div>
-            </div>
-          )}
 
           {/* ── Lịch sử trả nợ ── */}
           <div className="border border-slate-200 rounded-2xl overflow-hidden">
@@ -340,6 +450,7 @@ export function DebtDetailDialog({ debt, isOpen, onClose, onPaymentRecorded }: D
                         <p className="text-sm font-bold text-slate-900">{formatCurrency(pmt.amount)}</p>
                         <p className="text-xs text-slate-500 font-medium mt-0.5">
                           Mã CT: <span className="font-mono">{pmt.cashTransactionId}</span>
+                          {pmt.notes ? <span className="ml-2 text-slate-600">· {pmt.notes}</span> : null}
                         </p>
                       </div>
                     </div>
@@ -357,10 +468,10 @@ export function DebtDetailDialog({ debt, isOpen, onClose, onPaymentRecorded }: D
         </div>
 
         <div className="p-8 bg-slate-50 border-t border-slate-100 flex justify-end gap-3">
-            <Button variant="ghost" onClick={onClose} className="px-6 font-bold text-slate-400 hover:text-slate-900 rounded-xl">Đóng</Button>
-            <Button className="bg-slate-900 hover:bg-slate-800 text-white px-8 font-black uppercase tracking-widest shadow-lg shadow-slate-200 rounded-xl">
-                <Wallet className="mr-2" size={18} /> In sao kê nợ
-            </Button>
+          <Button variant="ghost" onClick={onClose} className="px-6 font-bold text-slate-400 hover:text-slate-900 rounded-xl">Đóng</Button>
+          <Button className="bg-slate-900 hover:bg-slate-800 text-white px-8 font-black uppercase tracking-widest shadow-lg shadow-slate-200 rounded-xl">
+            <Wallet className="mr-2" size={18} /> In sao kê nợ
+          </Button>
         </div>
       </DialogContent>
     </Dialog>

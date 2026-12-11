@@ -26,8 +26,13 @@ public class RetailCheckoutCompatController {
             if (uidObj instanceof Number) {
                 currentUserId = ((Number) uidObj).longValue();
             }
+            String userRole = null;
+            Object roleObj = request.getAttribute("authenticatedRole");
+            if (roleObj != null) {
+                userRole = roleObj.toString();
+            }
 
-            Map<String, Object> result = checkoutService.processRetailCheckout(body, currentUserId);
+            Map<String, Object> result = checkoutService.processRetailCheckout(body, currentUserId, userRole);
             return ResponseEntity.ok(Map.of(
                 "success", true,
                 "data", result,

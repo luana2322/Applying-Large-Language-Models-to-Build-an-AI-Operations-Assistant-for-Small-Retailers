@@ -2,7 +2,7 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { Eye, Edit2, Sparkles } from "lucide-react"
+import { Eye, Edit2, Sparkles, CreditCard } from "lucide-react"
 import { formatCurrency } from "@/features/inventory/utils"
 import { StatusBadge } from "@/components/shared/StatusBadge"
 import { 
@@ -27,7 +27,9 @@ interface DebtTableProps {
   onSelectAll: (checked: boolean) => void
   onView: (item: Debt) => void
   onEdit: (item: Debt) => void
+  onRecordPayment?: (item: Debt) => void
   onAiReminder?: (item: Debt) => void
+  canEditFinancials?: boolean
 }
 
 function PartnerTypeBadge({ type }: { type: string }) {
@@ -50,7 +52,7 @@ function isOverdue(item: Debt) {
   return due < today
 }
 
-export function DebtTable({ data, selectedIds, onSelect, onSelectAll, onView, onEdit, onAiReminder }: DebtTableProps) {
+export function DebtTable({ data, selectedIds, onSelect, onSelectAll, onView, onEdit, onRecordPayment, onAiReminder, canEditFinancials = true }: DebtTableProps) {
   const allSelected = data.length > 0 && selectedIds.length === data.length
   const someSelected = selectedIds.length > 0 && selectedIds.length < data.length
 
@@ -126,6 +128,17 @@ export function DebtTable({ data, selectedIds, onSelect, onSelectAll, onView, on
                 </TableCell>
                 <TableCell className={DATA_TABLE_ACTION_SINGLE_CELL_CLASS}>
                   <div className="flex items-center justify-center gap-1">
+                    {onRecordPayment && item.status !== "Cleared" && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => onRecordPayment(item)}
+                        title={item.partnerType === "Customer" ? "Ghi thu nợ / Thanh toán" : "Ghi trả nợ"}
+                        className="h-8 w-8 text-emerald-600 hover:text-emerald-800 hover:bg-emerald-50 transition-colors"
+                      >
+                        <CreditCard className="h-4 w-4" />
+                      </Button>
+                    )}
                     {onAiReminder && item.partnerType === "Customer" && item.status !== "Cleared" && (
                       <Button
                         variant="ghost"
@@ -140,7 +153,7 @@ export function DebtTable({ data, selectedIds, onSelect, onSelectAll, onView, on
                     <Button variant="ghost" size="icon" onClick={() => onView(item)} title="Xem chi tiết" className="h-8 w-8 text-slate-400 hover:text-slate-900 transition-colors">
                       <Eye className="h-4 w-4" />
                     </Button>
-                    <Button variant="ghost" size="icon" onClick={() => onEdit(item)} title="Cập nhật công nợ" className="h-8 w-8 text-slate-400 hover:text-slate-900 transition-colors">
+                    <Button variant="ghost" size="icon" onClick={() => onEdit(item)} title={canEditFinancials ? "Cập nhật công nợ" : "Cập nhật ghi chú"} className="h-8 w-8 text-slate-400 hover:text-slate-900 transition-colors">
                       <Edit2 className="h-4 w-4" />
                     </Button>
                   </div>

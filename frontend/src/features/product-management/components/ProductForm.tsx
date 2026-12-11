@@ -29,6 +29,7 @@ import { toast } from "sonner"
 import type { Product } from "../types"
 import type { ProductDetailDto, ProductImageDto, StagedProductImages } from "../api/productsApi"
 import { ProductImagePanel } from "./ProductImagePanel"
+import { useAuthStore } from "@/features/auth/store/useAuthStore"
 
 const productSchema = z.object({
   name: z.string().min(1, "Vui lòng nhập tên sản phẩm"),
@@ -338,21 +339,23 @@ export function ProductForm({
                 <Input {...form.register("barcode")} className={cn(FORM_INPUT_CLASS, "font-mono")} />
               </div>
 
-              <div className="space-y-1">
-                <Label className={FORM_LABEL_CLASS}>Giá vốn (VNĐ) *</Label>
-                <div className="relative">
-                  <Briefcase size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <Input
-                    type="number"
-                    {...form.register("costPrice", { valueAsNumber: true })}
-                    className={cn(FORM_INPUT_CLASS, "pl-10 font-semibold")}
-                    disabled={detailBlocking}
-                  />
+              {useAuthStore((s) => s.user?.role !== "Staff" && s.user?.role !== "Warehouse") && (
+                <div className="space-y-1">
+                  <Label className={FORM_LABEL_CLASS}>Giá vốn (VNĐ) *</Label>
+                  <div className="relative">
+                    <Briefcase size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <Input
+                      type="number"
+                      {...form.register("costPrice", { valueAsNumber: true })}
+                      className={cn(FORM_INPUT_CLASS, "pl-10 font-semibold")}
+                      disabled={detailBlocking}
+                    />
+                  </div>
+                  {form.formState.errors.costPrice && (
+                    <p className="text-sm text-red-600">{form.formState.errors.costPrice.message}</p>
+                  )}
                 </div>
-                {form.formState.errors.costPrice && (
-                  <p className="text-sm text-red-600">{form.formState.errors.costPrice.message}</p>
-                )}
-              </div>
+              )}
 
               <div className="space-y-1">
                 <Label className={FORM_LABEL_CLASS}>Giá bán lẻ (VNĐ) *</Label>

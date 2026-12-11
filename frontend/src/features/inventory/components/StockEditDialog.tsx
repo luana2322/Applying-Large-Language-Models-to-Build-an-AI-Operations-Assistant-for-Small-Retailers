@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useState, useEffect } from "react"
+import { useAuthStore } from "@/features/auth/store/useAuthStore"
 import type { InventoryItem } from "../types"
 import { formatCurrency } from "../utils"
 import { Edit3 } from "lucide-react"
@@ -32,6 +33,8 @@ interface StockEditDialogProps {
 
 export function StockEditDialog({ isOpen, onClose, onConfirm, items }: StockEditDialogProps) {
   const [editedItems, setEditedItems] = useState<InventoryItem[]>([])
+  const role = useAuthStore((s) => s.user?.role)
+  const canSeeCostPrice = role !== "Staff" && role !== "Warehouse"
 
   useEffect(() => {
     if (isOpen) {
@@ -77,7 +80,7 @@ export function StockEditDialog({ isOpen, onClose, onConfirm, items }: StockEdit
                 <TableHead className={cn(TABLE_HEAD_CLASS, "w-[14%] min-w-0 px-2 text-xs !text-left")}>Vị trí kho</TableHead>
                 <TableHead className={cn(TABLE_HEAD_CLASS, "w-[8%] min-w-0 px-2 text-xs !text-left")}>Định mức</TableHead>
                 <TableHead className={cn(TABLE_HEAD_CLASS, "w-[12%] min-w-0 px-2 text-xs !text-left")}>Đơn vị tính</TableHead>
-                <TableHead className={cn(TABLE_HEAD_CLASS, "w-[10%] min-w-0 px-2 text-xs !text-left")}>Giá vốn</TableHead>
+                {canSeeCostPrice && <TableHead className={cn(TABLE_HEAD_CLASS, "w-[10%] min-w-0 px-2 text-xs !text-left")}>Giá vốn</TableHead>}
                 <TableHead className={cn(TABLE_HEAD_CLASS, "w-[14%] min-w-0 px-2 text-xs !text-left")}>Số lô</TableHead>
                 <TableHead className={cn(TABLE_HEAD_CLASS, "w-[14%] min-w-0 px-2 text-xs !text-left")}>Hạn SD</TableHead>
               </TableRow>
@@ -157,12 +160,14 @@ export function StockEditDialog({ isOpen, onClose, onConfirm, items }: StockEdit
                     </div>
                   </TableCell>
 
-                  {/* Giá vốn — read-only */}
-                  <TableCell className="min-w-0 px-2 py-3 align-middle text-left">
-                    <span className={cn(TABLE_CELL_PRIMARY_CLASS, "text-sm font-semibold inline-flex items-center justify-start min-h-10 tabular-nums text-left truncate max-w-full")} title={formatCurrency(item.costPrice)}>
-                      {formatCurrency(item.costPrice)}
-                    </span>
-                  </TableCell>
+                  {/* Giá vốn — read-only (ẩn với Staff) */}
+                  {canSeeCostPrice && (
+                    <TableCell className="min-w-0 px-2 py-3 align-middle text-left">
+                      <span className={cn(TABLE_CELL_PRIMARY_CLASS, "text-sm font-semibold inline-flex items-center justify-start min-h-10 tabular-nums text-left truncate max-w-full")} title={formatCurrency(item.costPrice)}>
+                        {formatCurrency(item.costPrice)}
+                      </span>
+                    </TableCell>
+                  )}
 
                   {/* Số lô */}
                   <TableCell className="min-w-0 px-2 py-3 align-middle text-left">

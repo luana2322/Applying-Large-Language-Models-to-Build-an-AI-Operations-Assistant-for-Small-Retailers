@@ -61,12 +61,13 @@ public class AuthController {
             userRow = rows.get(0);
         }
 
+        Long userId = ((Number) userRow.get("id")).longValue();
         String storedHash = (String) userRow.get("password_hash");
         String status = (String) userRow.get("status");
 
         if ("LOCKED".equalsIgnoreCase(status) || "INACTIVE".equalsIgnoreCase(status)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body(Map.of("success", false, "message", "Tài khoản của bạn đã bị khóa hoặc ngừng hoạt động"));
+                    .body(Map.of("success", false, "message", "Tài khoản của bạn đã bị khóa hoặc ngừng hoạt động do nhập sai mật khẩu nhiều lần liên tiếp"));
         }
 
         // Kiểm tra mật khẩu bằng BCrypt
@@ -80,17 +81,37 @@ public class AuthController {
                 if (matches) {
                     // Tự động nâng cấp lên BCrypt
                     jdbcTemplate.update("UPDATE users SET password_hash = ? WHERE id = ?",
-                            passwordEncoder.encode(password), userRow.get("id"));
+                            passwordEncoder.encode(password), userId);
                 }
             }
         }
 
+        // BR-08: Tài khoản bị khóa sau nhiều lần đăng nhập sai liên tiếp
         if (!matches) {
+            jdbcTemplate.update("UPDATE users SET failed_login_attempts = COALESCE(failed_login_attempts, 0) + 1, updated_at = NOW() WHERE id = ?", userId);
+            Integer attempts = jdbcTemplate.queryForObject("SELECT COALESCE(failed_login_attempts, 0) FROM users WHERE id = ?", Integer.class, userId);
+            int failed = attempts != null ? attempts : 1;
+            int maxAttempts = 5;
+            if (failed >= maxAttempts) {
+                jdbcTemplate.update("UPDATE users SET status = 'LOCKED', updated_at = NOW() WHERE id = ?", userId);
+                return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                        .body(Map.of(
+                            "success", false,
+                            "error", "ACCOUNT_LOCKED",
+                            "message", "Tài khoản của bạn đã bị khóa do nhập sai mật khẩu quá " + maxAttempts + " lần liên tiếp. Vui lòng liên hệ quản trị viên."
+                        ));
+            }
+            int remaining = maxAttempts - failed;
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(Map.of("success", false, "message", "Mật khẩu không chính xác"));
+                    .body(Map.of(
+                        "success", false,
+                        "error", "INVALID_CREDENTIALS",
+                        "message", "Mật khẩu không chính xác. Bạn còn " + remaining + " lần thử trước khi tài khoản bị khóa."
+                    ));
         }
 
-        Long userId = ((Number) userRow.get("id")).longValue();
+        // Đăng nhập thành công -> Reset failed_login_attempts về 0
+        jdbcTemplate.update("UPDATE users SET failed_login_attempts = 0, last_login = NOW() WHERE id = ?", userId);
         String username = (String) userRow.get("username");
         String fullName = (String) userRow.get("full_name");
         String userEmail = (String) userRow.get("email");

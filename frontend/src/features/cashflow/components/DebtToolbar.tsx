@@ -16,6 +16,7 @@ interface DebtToolbarProps {
   onDueDateToChange: (val: string) => void
   selectedIds: number[]
   onAction: (action: string) => void
+  canCreate?: boolean
 }
 
 export function DebtToolbar({ 
@@ -31,6 +32,7 @@ export function DebtToolbar({
   onDueDateToChange,
   selectedIds,
   onAction,
+  canCreate = true,
 }: DebtToolbarProps) {
   const hasSelection = selectedIds.length > 0
 
@@ -105,7 +107,7 @@ export function DebtToolbar({
               Ghi thanh toán ({selectedIds.length})
             </Button>
           </div>
-        ) : (
+        ) : canCreate ? (
           <>
             <Button 
               className="h-11 px-4 bg-slate-900 hover:bg-slate-800 text-white rounded-lg ml-auto"
@@ -115,7 +117,7 @@ export function DebtToolbar({
               Tạo khoản nợ
             </Button>
           </>
-        )}
+        ) : null}
       </div>
       </div>
     </div>

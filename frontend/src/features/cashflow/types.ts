@@ -58,9 +58,10 @@ export type Debt = PartnerDebt
 export interface DebtPayment {
   id: number
   debtId: number
-  cashTransactionId: number
+  cashTransactionId: number | string
   amount: number
   paidOn: string
+  notes?: string | null
 }
 
 /** `GET /finance-ledger` — Task063 */

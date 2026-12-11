@@ -42,6 +42,8 @@ interface ReceiptTableProps {
   onAction: (receipt: StockReceipt) => void
   onEdit?: (receipt: StockReceipt) => void
   onDelete?: (id: number) => void
+  /** Nếu có — chỉ cho phép sửa khi phiếu Draft + đủ quyền. */
+  canEditReceipt?: (receipt: StockReceipt) => boolean
   /** Nếu có — nút xóa luôn chiếm chỗ; `false` = ẩn + disabled (khớp quyền/trạng thái trên BE). */
   canDeleteReceipt?: (receipt: StockReceipt) => boolean
 }
@@ -55,6 +57,7 @@ export function ReceiptTable({
   onAction,
   onEdit,
   onDelete,
+  canEditReceipt,
   canDeleteReceipt,
 }: ReceiptTableProps) {
   const columnRenderers = {
@@ -127,6 +130,7 @@ export function ReceiptTable({
             </TableCell>
           </TableRow>
         ) : receipts.map((receipt) => {
+          const editAllowed = Boolean(onEdit && (canEditReceipt?.(receipt) ?? true))
           const deleteAllowed = Boolean(onDelete && (canDeleteReceipt?.(receipt) ?? true))
           return (
           <TableRow
@@ -150,9 +154,19 @@ export function ReceiptTable({
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="h-8 w-8 text-slate-500 hover:text-slate-900 transition-colors"
-                  onClick={() => onEdit?.(receipt)}
-                  title="Sửa phiếu"
+                  className={cn(
+                    "h-8 w-8 transition-colors",
+                    editAllowed
+                      ? "text-slate-500 hover:text-slate-900"
+                      : "text-slate-300 cursor-not-allowed",
+                  )}
+                  onClick={() => {
+                    if (editAllowed) {
+                      onEdit?.(receipt)
+                    }
+                  }}
+                  disabled={!editAllowed}
+                  title={editAllowed ? "Sửa phiếu nháp" : "Chỉ sửa được phiếu nháp của bạn"}
                 >
                   <Edit2 className="h-4 w-4" />
                 </Button>

@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { usePageTitle } from "@/context/PageTitleContext"
+import { useAuthStore } from "@/features/auth/store/useAuthStore"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
@@ -22,6 +23,7 @@ import {
 export function StoreInfoPage() {
   const { setTitle } = usePageTitle()
   const queryClient = useQueryClient()
+  const isOwnerOrAdmin = useAuthStore((s) => s.user?.role === "Owner" || s.user?.role === "Admin")
   const [isEditing, setIsEditing] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -191,37 +193,39 @@ export function StoreInfoPage() {
               <p className="text-sm text-slate-500 mt-0.5">Quản lý nhận diện thương hiệu và thông tin liên hệ</p>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {!isEditing ? (
-              <Button
-                variant="outline"
-                onClick={() => setIsEditing(true)}
-                disabled={storeProfileQuery.isLoading}
-              >
-                <Pencil className="h-4 w-4" />
-                Chỉnh sửa thông tin
-              </Button>
-            ) : (
-              <>
+          {isOwnerOrAdmin && (
+            <div className="flex items-center gap-2 shrink-0">
+              {!isEditing ? (
                 <Button
-                  variant="ghost"
-                  className="text-slate-500"
-                  onClick={() => setIsEditing(false)}
-                  disabled={patchMutation.isPending || uploadLogoMutation.isPending}
+                  variant="outline"
+                  onClick={() => setIsEditing(true)}
+                  disabled={storeProfileQuery.isLoading}
                 >
-                  Hủy
+                  <Pencil className="h-4 w-4" />
+                  Chỉnh sửa thông tin
                 </Button>
-                <Button
-                  onClick={handleSave}
-                  disabled={patchMutation.isPending || uploadLogoMutation.isPending}
-                  className="bg-slate-900 text-white hover:bg-slate-800"
-                >
-                  <Save className="h-4 w-4" />
-                  {patchMutation.isPending ? "Đang lưu..." : "Lưu thay đổi"}
-                </Button>
-              </>
-            )}
-          </div>
+              ) : (
+                <>
+                  <Button
+                    variant="ghost"
+                    className="text-slate-500"
+                    onClick={() => setIsEditing(false)}
+                    disabled={patchMutation.isPending || uploadLogoMutation.isPending}
+                  >
+                    Hủy
+                  </Button>
+                  <Button
+                    onClick={handleSave}
+                    disabled={patchMutation.isPending || uploadLogoMutation.isPending}
+                    className="bg-slate-900 text-white hover:bg-slate-800"
+                  >
+                    <Save className="h-4 w-4" />
+                    {patchMutation.isPending ? "Đang lưu..." : "Lưu thay đổi"}
+                  </Button>
+                </>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Main 2-column layout */}

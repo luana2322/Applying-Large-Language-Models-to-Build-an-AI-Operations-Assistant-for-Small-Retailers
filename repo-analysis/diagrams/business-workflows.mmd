@@ -1,0 +1,44 @@
+sequenceDiagram
+    autonumber
+    actor Cashier as Store Staff / Owner
+    participant WebApp as React 19 Frontend
+    participant Gateway as StoreChatGatewayController
+    participant AI as FastAPI AI Orchestrator
+    participant Router as Hybrid Intent Router
+    participant InternalAPI as InternalBusinessApiController
+    participant DB as PostgreSQL Database
+    participant Cart as Zustand useOrderStore
+
+    %% Workflow 1 & 2: Voice Advisory to POS
+    Note over Cashier, Cart: Workflow: Voice Advisory -> AI Tool Execution -> POS Import
+    Cashier->>WebApp: Speaks "Nhà vệ sinh 15 m2 thì nên mua gì" (Web Speech vi-VN)
+    WebApp->>Gateway: POST /api/v1/ai/chat/stream (SSE)
+    Gateway->>AI: POST /internal/v1/ai/chat (X-Internal-Token)
+    AI->>Router: route(query)
+    Router-->>AI: Matched intent: recommend_sanitary_combo
+    AI->>InternalAPI: POST /internal/api/v1/business/sanitary-combo
+    InternalAPI->>DB: Query products & combo accessories (store_id=1)
+    DB-->>InternalAPI: Returns Lavabo, Vòi, Xiphông, Van góc, Gạch men
+    InternalAPI-->>AI: ToolResponse (SanitaryComboData, 5% discount)
+    AI->>AI: Synthesize advice & validate
+    AI-->>Gateway: Return ChatResponse JSON
+    Gateway-->>WebApp: Stream tokens over SSE (event: delta)
+    WebApp->>WebApp: Render AiChatComboActionCard
+    Cashier->>WebApp: Click "🛒 Nhập vào đơn Bán lẻ (POS)"
+    WebApp->>Cart: addItem() for all items & setDiscount(5%)
+    WebApp->>WebApp: Navigate to /orders/retail
+
+    %% Workflow 3: POS Checkout
+    Note over Cashier, DB: Workflow: POS Retail Checkout & Stock Depletion
+    Cashier->>WebApp: Click "Thanh toán (F9)" on POS
+    WebApp->>Gateway: POST /api/v1/retail/checkout
+    Gateway->>DB: BEGIN TRANSACTION
+    Gateway->>DB: INSERT into sale_orders (status=Completed, payment=Paid)
+    Gateway->>DB: INSERT into order_detail lines
+    Gateway->>DB: UPDATE inventory (decrement stock qty)
+    Gateway->>DB: INSERT into inventory_log (type=SALE)
+    Gateway->>DB: UPDATE cash_funds (increment drawer balance)
+    Gateway->>DB: COMMIT TRANSACTION
+    Gateway-->>WebApp: HTTP 200 { success: true, orderId: 24 }
+    WebApp-->>Cashier: Print receipt & clear cart
+

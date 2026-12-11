@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { usePageTitle } from "@/context/PageTitleContext"
+import { useAuthStore } from "@/features/auth/store/useAuthStore"
 import type { Debt } from "../types"
 import { DebtToolbar } from "../components/DebtToolbar"
 import { DebtTable } from "../components/DebtTable"
@@ -58,6 +59,7 @@ function mapFormToPatchBody(data: Record<string, unknown>, source: Debt | null):
 export function DebtPage() {
   const { setTitle } = usePageTitle()
   const queryClient = useQueryClient()
+  const isOwnerOrAdmin = useAuthStore((s) => s.user?.role === "Owner" || s.user?.role === "Admin")
   
   const [selectedIds, setSelectedIds] = useState<number[]>([])
   const debtsQuery = useDebtsListQuery()
@@ -220,27 +222,29 @@ export function DebtPage() {
           <p className="text-sm text-slate-500 mt-1 font-medium">Theo dõi công nợ khách hàng và nhà cung cấp</p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:flex-wrap items-center gap-3 sm:gap-4">
-            <StatCard 
-                label="Phải thu (trang này)" 
-                amount={totalReceivable} 
-                icon={Users} 
-                color="blue" 
-            />
-            <StatCard 
-                label="Phải trả (trang này)" 
-                amount={totalPayable} 
-                icon={Truck} 
-                color="indigo" 
-            />
-            <StatCard 
-                label="Quá hạn (trang này)" 
-                amount={overdueCount} 
-                icon={AlertCircle} 
-                color="rose"
-                isCount 
-            />
-        </div>
+        {isOwnerOrAdmin && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:flex-wrap items-center gap-3 sm:gap-4">
+              <StatCard 
+                  label="Phải thu (trang này)" 
+                  amount={totalReceivable} 
+                  icon={Users} 
+                  color="blue" 
+              />
+              <StatCard 
+                  label="Phải trả (trang này)" 
+                  amount={totalPayable} 
+                  icon={Truck} 
+                  color="indigo" 
+              />
+              <StatCard 
+                  label="Quá hạn (trang này)" 
+                  amount={overdueCount} 
+                  icon={AlertCircle} 
+                  color="rose"
+                  isCount 
+              />
+          </div>
+        )}
       </div>
 
       {/* Main Content Area */}
@@ -258,6 +262,7 @@ export function DebtPage() {
           onDueDateToChange={debtsQuery.setDueDateTo}
           selectedIds={selectedIds}
           onAction={handleToolbarAction}
+          canCreate={isOwnerOrAdmin}
         />
         
         <div className={DATA_TABLE_SHELL_CLASS}>
@@ -274,7 +279,9 @@ export function DebtPage() {
               onSelectAll={handleSelectAll}
               onView={handleView}
               onEdit={handleEdit}
-              onAiReminder={handleAiReminder}
+              onRecordPayment={handleView}
+              onAiReminder={isOwnerOrAdmin ? handleAiReminder : undefined}
+              canEditFinancials={isOwnerOrAdmin}
             />
           </div>
           <div className="flex items-center justify-between flex-wrap gap-2 px-3 py-2 border-t border-slate-200 bg-slate-50/80 text-sm text-slate-600 min-h-11 shrink-0">
@@ -326,6 +333,7 @@ export function DebtPage() {
         onSubmit={handleFormSubmit}
         initialData={selectedItem}
         mode={formMode}
+        canEditFinancials={isOwnerOrAdmin}
       />
 
       <AiDebtReminderModal

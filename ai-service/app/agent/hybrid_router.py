@@ -109,10 +109,22 @@ class HybridIntentRouter:
             elif "âm bàn" in msg:
                 install_type = "Âm bàn"
 
-            return ("recommend_sanitary_combo", {
+            area_m2 = None
+            area_match = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:m2|m²|mét vuông|met vuong)", msg)
+            if area_match:
+                try:
+                    area_m2 = float(area_match.group(1).replace(",", "."))
+                except ValueError:
+                    area_m2 = None
+
+            args: Dict[str, Any] = {
                 "color": color,
                 "installation_type": install_type
-            })
+            }
+            if area_m2 is not None:
+                args["area_m2"] = area_m2
+
+            return ("recommend_sanitary_combo", args)
 
         # 3. Quản lý sổ công nợ thợ điện nước, nhà thầu công trình
         debt_patterns = [

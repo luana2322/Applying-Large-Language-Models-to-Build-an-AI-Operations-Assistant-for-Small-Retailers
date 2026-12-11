@@ -62,7 +62,7 @@ export function ReceiptLineBatchExpiryFields({ rowIndex, productId, isEditable, 
 
   return (
     <>
-      <TableCell className="px-1 text-left align-top">
+      <TableCell className="w-[185px] max-w-[185px] px-1.5 text-left align-top">
         {productId > 0 && lotOptions.length > 0 ? (
           <Select
             value={selectValue}
@@ -86,13 +86,13 @@ export function ReceiptLineBatchExpiryFields({ rowIndex, productId, isEditable, 
             <SelectTrigger
               className={cn(
                 FORM_INPUT_CLASS,
-                "h-10 w-full min-w-[120px] text-left font-mono text-xs group-hover:bg-white focus:bg-white",
+                "h-9 w-full max-w-full min-w-0 overflow-hidden text-left font-mono text-xs group-hover:bg-white focus:bg-white [&>span]:truncate",
                 FORM_FIELD_DISABLED_OPAQUE,
               )}
             >
               <SelectValue placeholder={isPending ? "Đang tải lô…" : "Chọn lô từ tồn…"} />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="max-w-[320px]">
               <SelectItem value={RECEIPT_LOT_SELECT_NONE} className="text-slate-600">
                 — Chưa chọn từ tồn —
               </SelectItem>
@@ -111,20 +111,20 @@ export function ReceiptLineBatchExpiryFields({ rowIndex, productId, isEditable, 
           disabled={!isEditable}
           className={cn(
             FORM_INPUT_CLASS,
-            "mt-1 h-10 font-mono text-xs group-hover:bg-white focus:bg-white",
-            productId > 0 && lotOptions.length > 0 ? "min-h-10" : "",
+            "h-9 w-full font-mono text-xs group-hover:bg-white focus:bg-white",
+            productId > 0 && lotOptions.length > 0 ? "mt-1" : "",
             FORM_FIELD_DISABLED_OPAQUE,
           )}
         />
       </TableCell>
-      <TableCell className="px-1 text-left">
+      <TableCell className="w-[140px] px-1.5 text-left align-top">
         <Input
           type="date"
           {...register(`details.${rowIndex}.expiryDate`)}
           disabled={!isEditable}
           className={cn(
             FORM_INPUT_CLASS,
-            "h-10 text-left text-xs group-hover:bg-white focus:bg-white px-2",
+            "h-9 w-full text-left text-xs group-hover:bg-white focus:bg-white px-2",
             FORM_FIELD_DISABLED_OPAQUE,
           )}
         />

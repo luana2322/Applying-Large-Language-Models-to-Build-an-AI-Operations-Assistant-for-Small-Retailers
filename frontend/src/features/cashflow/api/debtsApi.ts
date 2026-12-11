@@ -81,6 +81,7 @@ export type RecordDebtPaymentBody = {
   amount: number
   fundId: number | null
   paidOn: string
+  notes?: string | null
 }
 
 /** POST /api/v1/debts/{debtId}/payments */

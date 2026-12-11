@@ -1,5 +1,5 @@
 import type { ReactElement } from "react"
-import { render, screen } from "@testing-library/react"
+import { render, screen, fireEvent } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { describe, expect, it, vi } from "vitest"
 
@@ -96,5 +96,28 @@ describe("DebtDetailDialog", () => {
     const fundTrigger = baseElement.querySelector('[data-slot="select-trigger"]')
     expect(fundTrigger).toBeTruthy()
     expect((fundTrigger as HTMLElement).className).toMatch(/w-full/)
+  })
+
+  it("leaves payment amount empty by default and provides partial + full suggestion chips", () => {
+    renderWithProviders(
+      <DebtDetailDialog
+        debt={makeDebt({ partnerType: "Customer", totalAmount: 15_000_000, remainingAmount: 15_000_000 })}
+        isOpen={true}
+        onClose={vi.fn()}
+      />,
+    )
+
+    const amountInput = screen.getByPlaceholderText("Nhập số tiền khách trả...") as HTMLInputElement
+    expect(amountInput.value).toBe("")
+
+    const chip5M = screen.getByRole("button", { name: "5 triệu" })
+    fireEvent.click(chip5M)
+    expect(amountInput.value).toBe("5000000")
+    expect(screen.getByText("Thanh toán một phần")).toBeTruthy()
+
+    const chipAll = screen.getByRole("button", { name: "Thanh toán tất cả" })
+    fireEvent.click(chipAll)
+    expect(amountInput.value).toBe("15000000")
+    expect(screen.getByText("Tất toán toàn bộ")).toBeTruthy()
   })
 })

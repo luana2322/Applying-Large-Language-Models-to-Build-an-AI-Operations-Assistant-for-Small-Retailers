@@ -12,7 +12,8 @@ import {
   FolderTree,
   BarChart3,
   Heart,
-  Sparkles
+  Sparkles,
+  CheckSquare
 } from "lucide-react"
 import { useSidebarStore, type NavItemKey } from "@/store/sidebarStore"
 import { useAuthStore, type UserRole } from "@/features/auth/store/useAuthStore"
@@ -63,7 +64,7 @@ const navConfig: NavItemConfig[] = [
     icon: <LayoutDashboard className="h-[18px] w-[18px]" />,
     subItems: [
       { label: "Hôm nay", path: "/today", perm: "can_view_dashboard" },
-      { label: "Dashboard", path: "/dashboard", perm: "can_view_dashboard" },
+      { label: "Dashboard", path: "/dashboard", perm: "can_view_finance", adminOnly: true },
     ],
   },
   {
@@ -99,23 +100,31 @@ const navConfig: NavItemConfig[] = [
     ],
   },
   {
+    id: "approvals",
+    label: "Phê duyệt",
+    icon: <CheckSquare className="h-[18px] w-[18px]" />,
+    allSubsPerm: "can_approve",
+    subItems: [
+      { label: "Chờ phê duyệt", path: "/approvals/pending", adminOnly: true },
+      { label: "Lịch sử phê duyệt", path: "/approvals/history", adminOnly: true },
+    ],
+  },
+  {
     id: "pets-services",
     label: "Tư Vấn & Combo TBVS",
     icon: <Sparkles className="h-[18px] w-[18px] text-amber-500" />,
     subItems: [
       { label: "Gợi ý Phối Màu & Combo", path: "/recommendations", always: true },
-      { label: "Sổ Nợ & Nhắc Nợ AI", path: "/cashflow/debts", always: true },
     ],
   },
   {
     id: "cashflow",
     label: "Dòng tiền",
     icon: <Banknote className="h-[18px] w-[18px]" />,
-    allSubsPerm: "can_view_finance",
     subItems: [
-      { label: "Giao dịch thu chi", path: "/cashflow/transactions" },
-      { label: "Sổ nợ", path: "/cashflow/debts" },
-      { label: "Sổ cái tài chính", path: "/cashflow/ledger", adminOnly: true },
+      { label: "Giao dịch thu chi", path: "/cashflow/transactions", perm: "can_view_finance" },
+      { label: "Sổ nợ", path: "/cashflow/debts", perm: "can_manage_orders" },
+      { label: "Sổ cái tài chính", path: "/cashflow/ledger", perm: "can_view_finance", adminOnly: true },
     ],
   },
   {
@@ -132,11 +141,11 @@ const navConfig: NavItemConfig[] = [
     label: "Cài đặt",
     icon: <Settings className="h-[18px] w-[18px]" />,
     subItems: [
-      { label: "Thông tin cửa hàng", path: "/settings/store-info", always: true },
+      { label: "Thông tin cửa hàng", path: "/settings/store-info", adminOnly: true },
       { label: "Trình thiết kế dữ liệu", path: "/settings/custom-builder", perm: "can_manage_custom_builder" },
       { label: "Quản lý nhân viên", path: "/settings/employees", perm: "can_manage_staff" },
       { label: "Cấu hình cảnh báo", path: "/settings/alerts", perm: "can_configure_alerts" },
-      { label: "Nhật ký hệ thống", path: "/settings/system-logs", always: true },
+      { label: "Nhật ký hệ thống", path: "/settings/system-logs", adminOnly: true },
     ],
   },
   {
@@ -162,7 +171,11 @@ function subItemVisible(
     return true
   }
   if (s.adminOnly) {
-    return role === "Admin" && (all ? Boolean(p[all]) : s.perm ? Boolean(p[s.perm]) : false)
+    const isOwnerOrAdmin = role === "Admin" || role === "Owner"
+    if (!isOwnerOrAdmin) return false
+    if (all) return Boolean(p[all])
+    if (s.perm) return Boolean(p[s.perm])
+    return true
   }
   if (all) {
     return Boolean(p[all])

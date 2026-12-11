@@ -9,8 +9,13 @@ vi.mock("sonner", () => ({
 }))
 
 vi.mock("@/features/auth/store/useAuthStore", () => ({
-  useAuthStore: (selector: (state: { hydrateFromSession: () => void }) => unknown) =>
-    selector({ hydrateFromSession: vi.fn() }),
+  useAuthStore: (selector: (state: Record<string, unknown>) => unknown) =>
+    selector({
+      hydrateFromSession: vi.fn(),
+      isAuthenticated: true,
+      user: { role: "Owner" },
+      menuPermissions: { can_view_finance: true },
+    }),
 }))
 
 vi.mock("@/features/auth/lib/clientSessionResume", () => ({

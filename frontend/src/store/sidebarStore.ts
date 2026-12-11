@@ -5,6 +5,7 @@ export type NavItemKey =
   | "inventory"
   | "products"
   | "orders"
+  | "approvals"
   | "pets-services"
   | "cashflow"
   | "analytics"

@@ -41,6 +41,13 @@ export interface ChatMessage {
     artifactReceipt?: unknown
     /** Payload from SSE `artifact_page_draft` — bản nháp trang (build mode) */
     pageDraft?: import("./api/aiPageBuilderApi").PageDraftPayload
+    /** Payload from SSE `action` — structured action (1-chạm import POS) */
+    structuredAction?: {
+      type?: string
+      comboName?: string
+      items?: any[]
+      totalEstimate?: number
+    }
   }
 }
 

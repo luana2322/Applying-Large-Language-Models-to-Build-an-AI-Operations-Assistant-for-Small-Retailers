@@ -2,15 +2,18 @@ import { useEffect } from "react"
 import { useNavigate } from "react-router-dom"
 import { LoginForm } from "../components/LoginForm"
 import { hasResumeSessionInSessionStorage } from "@/features/auth/lib/clientSessionResume"
+import { useAuthStore } from "@/features/auth/store/useAuthStore"
 
 export function LoginPage() {
   const navigate = useNavigate()
+  const role = useAuthStore((s) => s.user?.role)
 
   useEffect(() => {
     if (hasResumeSessionInSessionStorage()) {
-      navigate("/dashboard", { replace: true })
+      const target = role === "Owner" || role === "Admin" ? "/dashboard" : "/today"
+      navigate(target, { replace: true })
     }
-  }, [navigate])
+  }, [navigate, role])
 
   return (
     <main className="min-h-screen w-full flex items-center justify-center bg-muted p-4 sm:p-6 antialiased">

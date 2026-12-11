@@ -56,6 +56,10 @@ def register_dien_nuoc_tools():
             "installation_type": {
                 "type": "string",
                 "description": "Kiểu lắp đặt: 'Đặt bàn' (dương bàn), 'Treo tường', 'Âm bàn'. Mặc định 'Đặt bàn'."
+            },
+            "area_m2": {
+                "type": "number",
+                "description": "Diện tích phòng tắm hoặc nhà vệ sinh tính bằng m² (ví dụ: 15.0). Dùng để bóc tách khối lượng gạch ốp lát và keo dán gạch cần mua."
             }
         },
         required_params=[]

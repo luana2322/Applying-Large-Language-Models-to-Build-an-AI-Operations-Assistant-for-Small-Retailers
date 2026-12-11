@@ -369,6 +369,21 @@ export function ChatBotPage() {
           )
         )
       },
+      onAction: (actionPayload) => {
+        setMessages(prev =>
+          prev.map(m =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  metadata: {
+                    ...m.metadata,
+                    structuredAction: actionPayload as any,
+                  },
+                }
+              : m
+          )
+        )
+      },
       onArtifactChart: (payload) => {
         setMessages(prev => [...prev, {
           id: (Date.now() + 2).toString(),
@@ -827,7 +842,7 @@ export function ChatBotPage() {
                 </div>
                 ) : null}
                 {msg.role === "assistant" && !hasClarify && (!isTyping || msg.id !== lastAssistantId) && msg.content && (
-                  <AiChatComboActionCard text={msg.content} />
+                  <AiChatComboActionCard text={msg.content} action={msg.metadata?.structuredAction} />
                 )}
                 {hasChart ? (
                   <AiChatChartCard spec={msg.metadata!.chartSpec as Record<string, unknown>} />

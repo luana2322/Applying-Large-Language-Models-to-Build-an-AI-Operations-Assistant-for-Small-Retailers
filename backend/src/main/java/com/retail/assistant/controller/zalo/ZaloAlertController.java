@@ -1,5 +1,7 @@
 package com.retail.assistant.controller.zalo;
 
+import com.retail.assistant.security.RoleCheckUtils;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -135,7 +137,11 @@ public class ZaloAlertController {
     @GetMapping
     public ResponseEntity<Map<String, Object>> getAlerts(
             @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "20") int limit) {
+            @RequestParam(defaultValue = "20") int limit,
+            HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền xem lịch sử cảnh báo!");
+        }
         
         String sql = """
             SELECT id, alert_type, recipient, title, message, entity_type, entity_id, is_sent, sent_at, created_at
@@ -155,7 +161,10 @@ public class ZaloAlertController {
      * Phát cảnh báo Omnichannel: Đẩy trực tiếp vào Telegram Bot của chủ cửa hàng + Lưu log Zalo
      */
     @PostMapping("/send")
-    public ResponseEntity<Map<String, Object>> triggerAlert(@RequestBody Map<String, Object> body) {
+    public ResponseEntity<Map<String, Object>> triggerAlert(@RequestBody Map<String, Object> body, HttpServletRequest httpRequest) {
+        if (!RoleCheckUtils.isOwner(httpRequest)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền gửi cảnh báo hệ thống!");
+        }
         // Tự động tìm SĐT chủ cửa hàng trong DB
         String queryOwnerSql = """
             SELECT u.full_name, u.phone

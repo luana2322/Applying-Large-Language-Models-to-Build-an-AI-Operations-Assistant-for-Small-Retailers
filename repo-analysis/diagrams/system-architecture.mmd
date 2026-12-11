@@ -1,0 +1,72 @@
+graph TD
+    subgraph Client["Client Browser (React 19 SPA)"]
+        UI_Chat["AI Chat Assistant (Web Speech vi-VN, Typewriter SSE)"]
+        UI_POS["POS Retail Checkout (Zustand Cart)"]
+        UI_Admin["Inventory, Finance & Dashboard Management"]
+    end
+
+    subgraph Backend["Spring Boot 3 Backend (Port 8080)"]
+        SecFilter["Spring Security Filter (JWT HS256)"]
+        ChatGateway["StoreChatGatewayController (SSE Typewriter Gateway)"]
+        ERPCore["Core ERP Controllers (POS, Inventory, Finance, Orders)"]
+        InternalAPI["InternalBusinessApiController (/internal/api/v1/business)"]
+        DomainServices["Domain Services (SalesService, InventoryService, ProfitService)"]
+        JPA_Repo["Spring Data JPA & JdbcTemplate Repositories"]
+    end
+
+    subgraph AIService["FastAPI AI Service (Port 8000)"]
+        ChatRouter["/internal/v1/ai/chat Router"]
+        Orchestrator["Agent Orchestrator (ReAct Loop)"]
+        HybridRouter["Hybrid Intent Router (Regex & Fast-path)"]
+        ToolRegistry["Tool Registry (10 Business Tool Schemas)"]
+        ApiClient["BusinessApiClient (HTTPX Client)"]
+        LLMAdapter["Multi-Provider LLM Adapter (Ollama, Gemini, OpenAI)"]
+        Validator["Response Validator & Normalizer"]
+    end
+
+    subgraph LLM_Engines["LLM Inference Providers"]
+        Ollama["Local Ollama (retail-assistant / qwen2.5:7b)"]
+        Gemini["Google Cloud Gemini 1.5 Flash / 2.0"]
+        OpenAI["OpenAI gpt-4o-mini"]
+    end
+
+    subgraph Persistence["Storage & External"]
+        Postgres[("PostgreSQL 15 Database (retail_db)")]
+        Telegram["Telegram Bot Webhook (Cancellation Alerts)"]
+    end
+
+    %% Client Interactions
+    UI_Chat -- "SSE Stream (/api/v1/ai/chat/stream)" --> ChatGateway
+    UI_POS -- "REST API (JWT)" --> SecFilter
+    UI_Admin -- "REST API (JWT)" --> SecFilter
+    SecFilter --> ERPCore
+
+    %% Backend Gateway to AI Service
+    ChatGateway -- "HTTP POST (X-Internal-Token, X-Store-Id)" --> ChatRouter
+    ChatRouter --> Orchestrator
+
+    %% AI Service internal loop
+    Orchestrator --> HybridRouter
+    Orchestrator --> ToolRegistry
+    Orchestrator --> LLMAdapter
+    LLMAdapter --> Ollama
+    LLMAdapter --> Gemini
+    LLMAdapter --> OpenAI
+
+    %% Tool execution back to Backend
+    Orchestrator -- "Execute Tool via HTTPX" --> ApiClient
+    ApiClient -- "HTTP POST (X-Internal-Token)" --> InternalAPI
+    InternalAPI --> DomainServices
+
+    %% Core Backend to Persistence
+    ERPCore --> DomainServices
+    DomainServices --> JPA_Repo
+    JPA_Repo --> Postgres
+    ERPCore -- "Order Cancelled Webhook" --> Telegram
+
+    %% Return flow
+    Orchestrator --> Validator
+    Validator --> ChatRouter
+    ChatRouter -- "JSON Answer + Tool Records" --> ChatGateway
+    ChatGateway -- "Chunked Typewriter SSE" --> UI_Chat
+

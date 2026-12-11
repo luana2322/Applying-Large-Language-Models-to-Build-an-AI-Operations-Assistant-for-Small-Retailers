@@ -5,14 +5,19 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.retail.assistant.domain.entity.system.Store;
 import com.retail.assistant.domain.repository.system.StoreRepository;
 import com.retail.assistant.domain.service.ai.AiConversationService;
+import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.client.RestTemplate;
 
-import java.util.Map;
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @RestController
 @RequestMapping("/api/v1")
@@ -28,12 +33,15 @@ public class StoreChatGatewayController {
 
     private final StoreRepository storeRepository;
     private final AiConversationService aiConversationService;
+    private final JdbcTemplate jdbcTemplate;
     private final RestTemplate restTemplate = new RestTemplate();
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ExecutorService chatExecutor = Executors.newCachedThreadPool();
 
-    public StoreChatGatewayController(StoreRepository storeRepository, AiConversationService aiConversationService) {
+    public StoreChatGatewayController(StoreRepository storeRepository, AiConversationService aiConversationService, JdbcTemplate jdbcTemplate) {
         this.storeRepository = storeRepository;
         this.aiConversationService = aiConversationService;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     @GetMapping("/store/current")
@@ -55,22 +63,42 @@ public class StoreChatGatewayController {
 
     @PostMapping(value = "/ai/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public org.springframework.web.servlet.mvc.method.annotation.ResponseBodyEmitter streamChatWithAi(
-        @RequestHeader(value = "X-Store-Code", defaultValue = "STORE-001") String storeCode,
-        @RequestBody Map<String, Object> clientRequest
+        @RequestBody Map<String, Object> clientRequest,
+        HttpServletRequest request
     ) {
         var emitter = new org.springframework.web.servlet.mvc.method.annotation.ResponseBodyEmitter(120000L);
 
-        new Thread(() -> {
-            try {
-                Store store = storeRepository.findByCode(storeCode)
-                    .orElseGet(() -> storeRepository.findAll().stream().findFirst().orElse(null));
+        // Bảo mật S1, S2, S3: Trích xuất danh tính và vai trò trực tiếp từ JWT đã xác thực
+        Object uidObj = request.getAttribute("authenticatedUserId");
+        Object roleObj = request.getAttribute("authenticatedRole");
 
-                Long storeId = store != null ? store.getId() : 1L;
+        Long userId = uidObj instanceof Number ? ((Number) uidObj).longValue() : 1L;
+        String userRole = roleObj != null ? roleObj.toString() : "Staff";
+
+        // Tra cứu Store ID chính chủ từ CSDL của người dùng (chống giả mạo đa tenant S1)
+        Long storeId = 1L;
+        try {
+            List<Long> sList = jdbcTemplate.queryForList("SELECT store_id FROM users WHERE id = ?", Long.class, userId);
+            if (!sList.isEmpty() && sList.get(0) != null) {
+                storeId = sList.get(0);
+            }
+        } catch (Exception ignored) {}
+
+        final Long finalStoreId = storeId;
+        final Long finalUserId = userId;
+        final String finalUserRole = userRole;
+
+        chatExecutor.submit(() -> {
+            try {
+                Store store = storeRepository.findById(finalStoreId)
+                    .orElseGet(() -> storeRepository.findAll().stream().findFirst().orElse(null));
 
                 HttpHeaders headers = new HttpHeaders();
                 headers.setContentType(MediaType.APPLICATION_JSON);
                 headers.set("X-Internal-Token", internalAuthToken);
-                headers.set("X-Store-Id", String.valueOf(storeId));
+                headers.set("X-Store-Id", String.valueOf(finalStoreId));
+                headers.set("X-User-Id", String.valueOf(finalUserId));
+                headers.set("X-User-Role", finalUserRole);
 
                 HttpEntity<Map<String, Object>> entity = new HttpEntity<>(clientRequest, headers);
                 String targetUrl = aiServiceUrl + "/internal/v1/ai/chat";
@@ -93,8 +121,17 @@ public class StoreChatGatewayController {
                         }
                     }
 
+                    // Structured Action Event: Bắn event action có cấu trúc để 1-chạm nhập vào POS (không cần cào text)
+                    JsonNode actionNode = node.path("action");
+                    if (actionNode != null && !actionNode.isMissingNode() && !actionNode.isNull()) {
+                        JsonNode itemsNode = actionNode.path("items");
+                        double totalEstimate = actionNode.path("totalEstimate").asDouble(0.0);
+                        if (itemsNode.isArray() && itemsNode.size() > 0 && totalEstimate > 0) {
+                            emitter.send("event: action\ndata: " + objectMapper.writeValueAsString(actionNode) + "\n\n");
+                        }
+                    }
+
                     // Typewriter streaming: stream từng cụm từ/ký tự với độ trễ tự nhiên (15-25ms)
-                    // để giao diện hiện chữ từ từ, thân thiện và không bị giật lag
                     if (!answer.isEmpty()) {
                         String[] tokens = answer.split("(?<=\\s)|(?<=\\n)");
                         StringBuilder chunk = new StringBuilder();
@@ -136,7 +173,7 @@ public class StoreChatGatewayController {
                     emitter.complete();
                 } catch (Exception ignored) {}
             }
-        }).start();
+        });
 
         return emitter;
     }

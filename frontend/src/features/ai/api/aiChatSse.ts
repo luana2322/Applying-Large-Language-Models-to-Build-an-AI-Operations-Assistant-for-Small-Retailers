@@ -39,6 +39,8 @@ type OpenAiChatStreamArgs = {
   onArtifactReceipt?: (payload: unknown) => void
   /** Build mode (P5): bản nháp trang custom từ page_builder */
   onArtifactPageDraft?: (payload: unknown) => void
+  /** Structured action: hành động có cấu trúc từ AI (1-chạm nhập vào POS) */
+  onAction?: (payload: Record<string, unknown>) => void
   /** HITL confirm: AI requests user approval before executing */
   onHitlConfirm?: (payload: HitlConfirmPayload) => void
 }
@@ -304,6 +306,11 @@ function dispatchSseEvent(parsed: { event: string; data: string }, args: OpenAiC
     try {
       const p = JSON.parse(data) as { confirmId?: string; message?: string }
       args.onHitlConfirm({ confirmId: p.confirmId ?? "", message: p.message ?? "" })
+    } catch { /* ignore */ }
+  } else if (event === "action" && args.onAction) {
+    try {
+      const act = JSON.parse(data) as Record<string, unknown>
+      args.onAction(act)
     } catch { /* ignore */ }
   } else if (event === "done") {
     args.onDone()

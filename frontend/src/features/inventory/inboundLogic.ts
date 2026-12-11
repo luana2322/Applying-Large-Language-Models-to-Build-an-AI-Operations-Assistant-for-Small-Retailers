@@ -46,7 +46,12 @@ export function paginateReceipts(receipts: StockReceipt[], visibleCount: number)
 }
 
 export function calculateReceiptTotal(details: Array<{ quantity: number, costPrice: number }>): number {
-  return details.reduce((sum, d) => sum + (d.quantity * d.costPrice), 0);
+  return details.reduce((sum, d) => {
+    const qty = Number(d?.quantity);
+    const cost = Number(d?.costPrice);
+    if (!Number.isFinite(qty) || !Number.isFinite(cost)) return sum;
+    return sum + qty * cost;
+  }, 0);
 }
 
 export function isExpiryValid(receiptDate: string, expiryDate: string | undefined): boolean {

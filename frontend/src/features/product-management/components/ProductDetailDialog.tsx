@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { ApiRequestError } from "@/lib/api/http"
 import { toast } from "sonner"
+import { useAuthStore } from "@/features/auth/store/useAuthStore"
 
 interface ProductDetailDialogProps {
   product: Product | null
@@ -32,6 +33,8 @@ interface ProductDetailDialogProps {
 
 export function ProductDetailDialog({ product, isOpen, onClose, onImageAdded, onRequestEdit }: ProductDetailDialogProps) {
   const productId = product?.id
+  const role = useAuthStore((s) => s.user?.role)
+  const canSeeCostPrice = role !== "Staff" && role !== "Warehouse"
 
   const {
     data: detail,
@@ -150,7 +153,7 @@ export function ProductDetailDialog({ product, isOpen, onClose, onImageAdded, on
                       <TableHead className="font-semibold">Đơn vị</TableHead>
                       <TableHead className="text-right font-semibold">Quy đổi</TableHead>
                       <TableHead className="text-center font-semibold">Cơ sở</TableHead>
-                      <TableHead className="text-right font-semibold">Giá vốn</TableHead>
+                      {canSeeCostPrice && <TableHead className="text-right font-semibold">Giá vốn</TableHead>}
                       <TableHead className="text-right font-semibold">Giá bán</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -168,9 +171,11 @@ export function ProductDetailDialog({ product, isOpen, onClose, onImageAdded, on
                             "—"
                           )}
                         </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {u.currentCostPrice == null ? "—" : formatCurrency(parseProductDecimal(u.currentCostPrice))}
-                        </TableCell>
+                        {canSeeCostPrice && (
+                          <TableCell className="text-right tabular-nums">
+                            {u.currentCostPrice == null ? "—" : formatCurrency(parseProductDecimal(u.currentCostPrice))}
+                          </TableCell>
+                        )}
                         <TableCell className="text-right tabular-nums font-semibold">
                           {u.currentSalePrice == null ? "—" : formatCurrency(parseProductDecimal(u.currentSalePrice))}
                         </TableCell>

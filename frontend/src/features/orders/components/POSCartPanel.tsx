@@ -2,6 +2,7 @@ import { useState } from "react"
 import { Trash2, Plus, Minus, User, CreditCard, Receipt, Loader2 } from "lucide-react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { Button } from "@/components/ui/button"
+import { useAuthStore } from "@/features/auth/store/useAuthStore"
 import { useOrderStore } from "../store/useOrderStore"
 import { Separator } from "@/components/ui/separator"
 import { Input } from "@/components/ui/input"
@@ -57,6 +58,7 @@ function checkoutErrorToast(e: unknown) {
 
 export function POSCartPanel() {
   const queryClient = useQueryClient()
+  const isStaff = useAuthStore((s) => s.user?.role === "Staff")
   const {
     cart,
     removeItem,
@@ -155,7 +157,12 @@ export function POSCartPanel() {
 
   const handleDiscountChange = (raw: string) => {
     const amount = numMoney(raw.replace(/[^\d]/g, ""))
-    setDiscount(Math.min(amount, getTotal()))
+    const subtotal = getTotal()
+    const maxAllowed = isStaff ? Math.floor(subtotal * 0.05) : subtotal
+    if (isStaff && amount > maxAllowed) {
+      toast.warning("Nhân viên chỉ được chiết khấu tối đa 5% tổng đơn")
+    }
+    setDiscount(Math.min(amount, maxAllowed))
   }
 
   const handleOpenPartialDialog = () => {
@@ -371,7 +378,7 @@ export function POSCartPanel() {
         <div className="grid grid-cols-1 gap-1.5">
           <div className="space-y-1">
             <label htmlFor="pos-manual-discount" className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">
-              Giảm giá đơn
+              Giảm giá đơn {isStaff ? "(tối đa 5%)" : ""}
             </label>
             <Input
               id="pos-manual-discount"

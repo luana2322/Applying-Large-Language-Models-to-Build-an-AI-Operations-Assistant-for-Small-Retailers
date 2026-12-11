@@ -20,7 +20,7 @@ export function LedgerPage() {
   const { setTitle } = usePageTitle()
   const navigate = useNavigate()
   const role = useAuthStore((s) => s.user?.role)
-  const isLedgerAdmin = role === "Admin"
+  const isLedgerAdmin = role === "Admin" || role === "Owner"
 
   const [search, setSearch] = useState("")
   const debouncedSearch = useDebouncedValue(search.trim(), SEARCH_DEBOUNCE_MS)
@@ -99,7 +99,7 @@ export function LedgerPage() {
         <div className="max-w-md space-y-2">
           <h1 className="text-xl font-semibold text-slate-900">Sổ cái tài chính</h1>
           <p className="text-sm text-slate-600">
-            Chỉ tài khoản <span className="font-semibold text-slate-800">Admin</span> được xem sổ cái. Vui lòng dùng
+            Chỉ tài khoản <span className="font-semibold text-slate-800">Chủ cửa hàng (Owner) / Admin</span> được xem sổ cái. Vui lòng dùng
             mục Thu chi hoặc Sổ nợ nếu bạn có quyền xem tài chính.
           </p>
         </div>

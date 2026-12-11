@@ -61,9 +61,14 @@ export function InboundPage() {
   const userCanApprove = Boolean(role === "Admin" || role === "Owner") && canApprovePerm
 
   const canDeleteReceipt = (r: StockReceipt) => {
-    if (r.status === "Pending") return role === "Staff" || role === "Admin" || role === "Owner"
-    if (r.status === "Draft") return role === "Owner"
-    return false
+    if (r.status !== "Draft" && r.status !== "Pending") return false
+    if (isAdmin || isOwner) return true
+    return r.staffId === currentUserId
+  }
+  const canEditReceipt = (r: StockReceipt) => {
+    if (r.status !== "Draft") return false
+    if (isAdmin || isOwner) return true
+    return r.staffId === currentUserId
   }
   const isReviewerOfReceipt = (receipt: StockReceipt) =>
     receipt.staffId === currentUserId || isAdmin || isOwner
@@ -461,6 +466,7 @@ export function InboundPage() {
                 }}
                 onEdit={handleEditReceipt}
                 onDelete={handleDeleteReceipt}
+                canEditReceipt={canEditReceipt}
                 canDeleteReceipt={canDeleteReceipt}
               />
 

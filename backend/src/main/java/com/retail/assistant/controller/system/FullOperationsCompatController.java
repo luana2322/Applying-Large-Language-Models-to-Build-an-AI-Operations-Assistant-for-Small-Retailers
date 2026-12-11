@@ -13,10 +13,15 @@ import com.retail.assistant.domain.repository.sales.SaleOrderRepository;
 import com.retail.assistant.domain.repository.supplier.StockReceiptRepository;
 import com.retail.assistant.domain.repository.system.RoleRepository;
 import com.retail.assistant.domain.repository.system.UserRepository;
+import com.retail.assistant.security.RoleCheckUtils;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.*;
 
@@ -143,15 +148,58 @@ public class FullOperationsCompatController {
     }
 
     // 3. STOCK RECEIPTS & DISPATCHES
+    private String toUiReceiptStatus(String dbStatus) {
+        if (dbStatus == null) return "Draft";
+        return switch (dbStatus.trim().toUpperCase()) {
+            case "DRAFT" -> "Draft";
+            case "PENDING" -> "Pending";
+            case "APPROVED" -> "Approved";
+            case "REJECTED" -> "Rejected";
+            case "CANCELLED" -> "Cancelled";
+            case "RECEIVED" -> "Received";
+            case "DONE" -> "Done";
+            default -> dbStatus;
+        };
+    }
+
+    private Long resolveValidUnitId(Long productId, Number requestedUnitId) {
+        if (requestedUnitId != null && requestedUnitId.longValue() > 0) {
+            List<Long> found = jdbcTemplate.queryForList(
+                    "SELECT id FROM product_units WHERE id = ? AND product_id = ? LIMIT 1",
+                    Long.class, requestedUnitId.longValue(), productId);
+            if (!found.isEmpty()) return found.get(0);
+        }
+        List<Long> base = jdbcTemplate.queryForList(
+                "SELECT id FROM product_units WHERE product_id = ? ORDER BY is_base_unit DESC, id ASC LIMIT 1",
+                Long.class, productId);
+        return base.isEmpty() ? null : base.get(0);
+    }
+
+    private String extractRejectionReason(String notes) {
+        if (notes == null) return null;
+        int idx = notes.lastIndexOf("[Từ chối:");
+        if (idx < 0) return null;
+        int end = notes.indexOf("]", idx);
+        String raw = end > idx ? notes.substring(idx + "[Từ chối:".length(), end) : notes.substring(idx + "[Từ chối:".length());
+        return raw.trim();
+    }
+
     @GetMapping("/stock-receipts")
     public ResponseEntity<Map<String, Object>> getStockReceipts(
             @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "20") int limit) {
+            @RequestParam(defaultValue = "20") int limit,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) String dateFrom,
+            @RequestParam(required = false) String dateTo,
+            @RequestParam(required = false) Long supplierId,
+            @RequestParam(required = false) Boolean mine,
+            HttpServletRequest request) {
         String sql = """
                     SELECT r.id, r.receipt_code, r.supplier_id, s.name as supplier_name,
                            r.staff_id, u1.full_name as staff_name,
                            r.approved_by, u2.full_name as approved_by_name,
-                           r.receipt_date, r.status, r.notes, r.total_amount,
+                           r.receipt_date, r.status, r.invoice_number, r.notes, r.total_amount,
                            COUNT(d.id) as line_count,
                            r.created_at, r.updated_at
                     FROM stock_receipts r
@@ -163,27 +211,55 @@ public class FullOperationsCompatController {
                     ORDER BY r.id DESC
                 """;
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(sql);
+        Long currentUserId = RoleCheckUtils.getUserId(request);
         List<Map<String, Object>> items = new ArrayList<>();
         for (Map<String, Object> r : rows) {
+            String uiStatus = toUiReceiptStatus((String) r.get("status"));
+            if (status != null && !status.isBlank() && !"all".equalsIgnoreCase(status) && !uiStatus.equalsIgnoreCase(status)) {
+                continue;
+            }
+            Long rowSupplierId = r.get("supplier_id") != null ? ((Number) r.get("supplier_id")).longValue() : null;
+            if (supplierId != null && !Objects.equals(supplierId, rowSupplierId)) {
+                continue;
+            }
+            Long rowStaffId = r.get("staff_id") != null ? ((Number) r.get("staff_id")).longValue() : null;
+            if (Boolean.TRUE.equals(mine) && currentUserId != null && !Objects.equals(currentUserId, rowStaffId)) {
+                continue;
+            }
+            String recDate = r.get("receipt_date") != null ? r.get("receipt_date").toString() : "";
+            if (dateFrom != null && !dateFrom.isBlank() && !recDate.isEmpty() && recDate.compareTo(dateFrom) < 0) {
+                continue;
+            }
+            if (dateTo != null && !dateTo.isBlank() && !recDate.isEmpty() && recDate.compareTo(dateTo) > 0) {
+                continue;
+            }
+            String recCode = r.get("receipt_code") != null ? r.get("receipt_code").toString() : "";
+            String invNo = r.get("invoice_number") != null ? r.get("invoice_number").toString() : "";
+            String supName = r.get("supplier_name") != null ? r.get("supplier_name").toString() : "Nhà cung cấp";
+            if (search != null && !search.isBlank()) {
+                String q = search.trim().toLowerCase();
+                if (!recCode.toLowerCase().contains(q) && !invNo.toLowerCase().contains(q) && !supName.toLowerCase().contains(q)) {
+                    continue;
+                }
+            }
+
             Map<String, Object> m = new HashMap<>();
             m.put("id", r.get("id"));
-            m.put("receiptCode", r.get("receipt_code"));
-            m.put("supplierId", r.get("supplier_id") != null ? r.get("supplier_id") : 1);
-            m.put("supplierName",
-                    r.get("supplier_name") != null ? r.get("supplier_name") : "Công ty Thiết bị Điện Cadivi");
-            m.put("staffId", r.get("staff_id"));
-            m.put("staffName", r.get("staff_name") != null ? r.get("staff_name") : "Trần Văn Minh (Nhân viên)");
+            m.put("receiptCode", recCode);
+            m.put("supplierId", rowSupplierId != null ? rowSupplierId : 1);
+            m.put("supplierName", supName);
+            m.put("staffId", rowStaffId);
+            m.put("staffName", r.get("staff_name") != null ? r.get("staff_name") : "Nhân viên kho");
             m.put("approvedBy", r.get("approved_by"));
-            m.put("approvedByName",
-                    r.get("approved_by_name") != null ? r.get("approved_by_name") : "Nguyễn Thị Lan (Chủ cửa hàng)");
-            m.put("receiptDate", r.get("receipt_date") != null ? r.get("receipt_date").toString() : "2026-10-25");
-            m.put("status", r.get("status") != null ? r.get("status") : "Approved");
-            m.put("invoiceNumber", "HD-NK-" + r.get("id"));
-            m.put("totalAmount", r.get("total_amount") != null ? r.get("total_amount") : 12050000.0);
-            m.put("lineCount", r.get("line_count") != null ? ((Number) r.get("line_count")).intValue() : 3);
+            m.put("approvedByName", r.get("approved_by_name"));
+            m.put("receiptDate", !recDate.isEmpty() ? recDate : LocalDate.now().toString());
+            m.put("status", uiStatus);
+            m.put("invoiceNumber", !invNo.isBlank() ? invNo : null);
+            m.put("totalAmount", r.get("total_amount") != null ? ((Number) r.get("total_amount")).doubleValue() : 0.0);
+            m.put("lineCount", r.get("line_count") != null ? ((Number) r.get("line_count")).intValue() : 0);
             m.put("notes", r.get("notes"));
-            m.put("createdAt", r.get("created_at") != null ? r.get("created_at").toString() : "2026-10-25T09:00:00");
-            m.put("updatedAt", r.get("updated_at") != null ? r.get("updated_at").toString() : "2026-10-25T09:00:00");
+            m.put("createdAt", r.get("created_at") != null ? r.get("created_at").toString() : "");
+            m.put("updatedAt", r.get("updated_at") != null ? r.get("updated_at").toString() : "");
             items.add(m);
         }
         Map<String, Object> data = Map.of("items", items, "page", page, "limit", limit, "total", items.size());
@@ -196,8 +272,8 @@ public class FullOperationsCompatController {
             SELECT r.id, r.receipt_code, r.supplier_id, s.name as supplier_name,
                    r.staff_id, u1.full_name as staff_name,
                    r.approved_by, u2.full_name as approved_by_name,
-                   r.receipt_date, r.status, r.notes, r.total_amount,
-                   r.created_at, r.updated_at
+                   r.receipt_date, r.status, r.invoice_number, r.notes, r.total_amount,
+                   r.approved_at, r.created_at, r.updated_at
             FROM stock_receipts r
             LEFT JOIN suppliers s ON r.supplier_id = s.id
             LEFT JOIN users u1 ON r.staff_id = u1.id
@@ -206,81 +282,333 @@ public class FullOperationsCompatController {
         """;
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(sql, id);
         if (rows.isEmpty()) {
-            return ResponseEntity.notFound().build();
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("success", false, "message", "Không tìm thấy phiếu nhập kho"));
         }
         Map<String, Object> r = rows.get(0);
 
         String detailSql = """
-            SELECT d.id, d.product_id, p.sku_code as sku, p.name as product_name,
-                   d.quantity, d.cost_price, d.line_total,
-                   u.unit_name
+            SELECT d.id, d.receipt_id, d.product_id, p.sku_code as sku, p.name as product_name,
+                   d.unit_id, COALESCE(u.unit_name, p.unit, 'Cái') as unit_name,
+                   d.quantity, d.cost_price, d.batch_number, d.expiry_date, d.line_total
             FROM stock_receipt_detail d
             JOIN products p ON d.product_id = p.id
-            LEFT JOIN product_units u ON p.id = u.product_id AND u.is_base_unit = true
+            LEFT JOIN product_units u ON d.unit_id = u.id
             WHERE d.receipt_id = ?
+            ORDER BY d.id ASC
         """;
         List<Map<String, Object>> detailRows = jdbcTemplate.queryForList(detailSql, id);
         List<Map<String, Object>> details = new ArrayList<>();
         for (Map<String, Object> dr : detailRows) {
             Map<String, Object> item = new HashMap<>();
             item.put("id", dr.get("id"));
+            item.put("receiptId", dr.get("receipt_id"));
             item.put("productId", dr.get("product_id"));
             item.put("skuCode", dr.get("sku") != null ? dr.get("sku") : "SKU-" + dr.get("product_id"));
             item.put("productName", dr.get("product_name") != null ? dr.get("product_name") : "Sản phẩm");
+            item.put("unitId", dr.get("unit_id") != null ? dr.get("unit_id") : 1);
             item.put("unitName", dr.get("unit_name") != null ? dr.get("unit_name") : "Cái");
-            item.put("quantity", dr.get("quantity") != null ? dr.get("quantity") : 1);
-            item.put("unitCost", dr.get("cost_price") != null ? dr.get("cost_price") : 0);
-            item.put("lineTotal", dr.get("line_total") != null ? dr.get("line_total") : 0);
+            item.put("quantity", dr.get("quantity") != null ? ((Number) dr.get("quantity")).doubleValue() : 1.0);
+            item.put("costPrice", dr.get("cost_price") != null ? ((Number) dr.get("cost_price")).doubleValue() : 0.0);
+            item.put("unitCost", dr.get("cost_price") != null ? ((Number) dr.get("cost_price")).doubleValue() : 0.0);
+            item.put("batchNumber", dr.get("batch_number"));
+            item.put("expiryDate", dr.get("expiry_date") != null ? dr.get("expiry_date").toString() : null);
+            item.put("lineTotal", dr.get("line_total") != null ? ((Number) dr.get("line_total")).doubleValue() : 0.0);
             details.add(item);
         }
+
+        String notes = r.get("notes") != null ? r.get("notes").toString() : null;
+        String uiStatus = toUiReceiptStatus((String) r.get("status"));
+        String rejReason = "Rejected".equals(uiStatus) ? extractRejectionReason(notes) : null;
 
         Map<String, Object> res = new HashMap<>();
         res.put("id", r.get("id"));
         res.put("receiptCode", r.get("receipt_code"));
         res.put("supplierId", r.get("supplier_id"));
-        res.put("supplierName",
-                r.get("supplier_name") != null ? r.get("supplier_name") : "Nhà phân phối Cadivi / Tiền Phong");
+        res.put("supplierName", r.get("supplier_name") != null ? r.get("supplier_name") : "Nhà cung cấp");
         res.put("staffId", r.get("staff_id"));
-        res.put("staffName", r.get("staff_name") != null ? r.get("staff_name") : "Trần Văn Minh (Nhân viên)");
+        res.put("staffName", r.get("staff_name") != null ? r.get("staff_name") : "Nhân viên kho");
         res.put("approvedBy", r.get("approved_by"));
-        res.put("approvedByName",
-                r.get("approved_by_name") != null ? r.get("approved_by_name") : "Nguyễn Thị Lan (Chủ cửa hàng)");
-        res.put("receiptDate", r.get("receipt_date") != null ? r.get("receipt_date").toString() : "2026-10-25");
-        res.put("status", r.get("status") != null ? r.get("status") : "APPROVED");
-        res.put("invoiceNumber", "HD-NK-" + r.get("id"));
-        res.put("totalAmount", r.get("total_amount") != null ? r.get("total_amount") : 12050000.0);
-        res.put("notes", r.get("notes"));
-        res.put("createdAt", r.get("created_at") != null ? r.get("created_at").toString() : "2026-10-25T09:00:00");
-        res.put("updatedAt", r.get("updated_at") != null ? r.get("updated_at").toString() : "2026-10-25T09:00:00");
+        res.put("approvedByName", r.get("approved_by_name"));
+        res.put("approvedAt", r.get("approved_at") != null ? r.get("approved_at").toString() : null);
+        res.put("reviewedBy", "Rejected".equals(uiStatus) ? r.get("approved_by") : null);
+        res.put("reviewedByName", "Rejected".equals(uiStatus) ? r.get("approved_by_name") : null);
+        res.put("reviewedAt", "Rejected".equals(uiStatus) && r.get("updated_at") != null ? r.get("updated_at").toString() : null);
+        res.put("rejectionReason", rejReason);
+        res.put("receiptDate", r.get("receipt_date") != null ? r.get("receipt_date").toString() : LocalDate.now().toString());
+        res.put("status", uiStatus);
+        res.put("invoiceNumber", r.get("invoice_number"));
+        res.put("totalAmount", r.get("total_amount") != null ? ((Number) r.get("total_amount")).doubleValue() : 0.0);
+        res.put("notes", notes);
+        res.put("createdAt", r.get("created_at") != null ? r.get("created_at").toString() : "");
+        res.put("updatedAt", r.get("updated_at") != null ? r.get("updated_at").toString() : "");
         res.put("lineCount", details.size());
         res.put("details", details);
 
         return ResponseEntity.ok(Map.of("success", true, "data", res));
     }
 
+    @PostMapping("/stock-receipts")
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseEntity<?> createStockReceipt(@RequestBody Map<String, Object> body, HttpServletRequest request) {
+        Number supplierIdNum = body.get("supplierId") instanceof Number ? (Number) body.get("supplierId") : null;
+        if (supplierIdNum == null || supplierIdNum.longValue() <= 0) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "message", "Vui lòng chọn nhà cung cấp hợp lệ"));
+        }
+        long supplierId = supplierIdNum.longValue();
+        Integer supCount = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM suppliers WHERE id = ?", Integer.class, supplierId);
+        if (supCount == null || supCount == 0) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "message", "Nhà cung cấp không tồn tại trong hệ thống"));
+        }
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> details = (List<Map<String, Object>>) body.get("details");
+        if (details == null || details.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "message", "Phiếu nhập phải có ít nhất 1 mặt hàng"));
+        }
+
+        String receiptDate = body.get("receiptDate") != null ? body.get("receiptDate").toString() : LocalDate.now().toString();
+        String invoiceNumber = body.get("invoiceNumber") != null ? body.get("invoiceNumber").toString().trim() : null;
+        if (invoiceNumber != null && invoiceNumber.isEmpty()) invoiceNumber = null;
+        String notes = body.get("notes") != null ? body.get("notes").toString().trim() : null;
+        if (notes != null && notes.isEmpty()) notes = null;
+
+        String saveMode = body.get("saveMode") != null ? body.get("saveMode").toString() : "draft";
+        String dbStatus = "pending".equalsIgnoreCase(saveMode) ? "PENDING" : "DRAFT";
+
+        Long staffId = RoleCheckUtils.getUserId(request);
+        if (staffId == null) {
+            List<Long> staffIds = jdbcTemplate.queryForList(
+                    "SELECT u.id FROM users u JOIN roles r ON u.role_id = r.id WHERE r.name = 'STAFF' LIMIT 1", Long.class);
+            staffId = staffIds.isEmpty() ? 1L : staffIds.get(0);
+        }
+
+        double computedTotal = 0.0;
+        for (Map<String, Object> d : details) {
+            Number pid = d.get("productId") instanceof Number ? (Number) d.get("productId") : null;
+            double qty = d.get("quantity") instanceof Number ? ((Number) d.get("quantity")).doubleValue() : 0.0;
+            double cost = d.get("costPrice") instanceof Number ? ((Number) d.get("costPrice")).doubleValue() : 0.0;
+            if (pid == null || pid.longValue() <= 0 || qty <= 0 || cost < 0) {
+                return ResponseEntity.badRequest().body(Map.of("success", false, "message", "Thông tin dòng hàng hóa không hợp lệ (sản phẩm, số lượng > 0, đơn giá >= 0)"));
+            }
+            computedTotal += qty * cost;
+        }
+
+        String receiptCode = "NK-" + LocalDate.now().toString().replace("-", "") + "-" + (System.currentTimeMillis() % 10000);
+        Long receiptId = jdbcTemplate.queryForObject("""
+            INSERT INTO stock_receipts (receipt_code, supplier_id, staff_id, receipt_date, status, invoice_number, total_amount, notes, created_at, updated_at)
+            VALUES (?, ?, ?, ?::date, ?, ?, ?, ?, NOW(), NOW())
+            RETURNING id
+        """, Long.class, receiptCode, supplierId, staffId, receiptDate, dbStatus, invoiceNumber, computedTotal, notes);
+
+        for (Map<String, Object> d : details) {
+            long pid = ((Number) d.get("productId")).longValue();
+            Long validUnitId = resolveValidUnitId(pid, d.get("unitId") instanceof Number ? (Number) d.get("unitId") : null);
+            double qty = ((Number) d.get("quantity")).doubleValue();
+            double cost = ((Number) d.get("costPrice")).doubleValue();
+            double lineTotal = qty * cost;
+            String batch = d.get("batchNumber") != null && !d.get("batchNumber").toString().trim().isEmpty()
+                    ? d.get("batchNumber").toString().trim() : null;
+            String expiry = d.get("expiryDate") != null && !d.get("expiryDate").toString().trim().isEmpty()
+                    ? d.get("expiryDate").toString().trim() : null;
+
+            jdbcTemplate.update("""
+                INSERT INTO stock_receipt_detail (receipt_id, product_id, unit_id, quantity, cost_price, batch_number, expiry_date, line_total, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?::date, ?, NOW())
+            """, receiptId, pid, validUnitId, qty, cost, batch, expiry, lineTotal);
+        }
+
+        ResponseEntity<Map<String, Object>> created = getStockReceiptById(receiptId);
+        return ResponseEntity.status(HttpStatus.CREATED).body(created.getBody());
+    }
+
+    @PatchMapping("/stock-receipts/{id}")
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseEntity<?> updateStockReceipt(@PathVariable Long id, @RequestBody Map<String, Object> body, HttpServletRequest request) {
+        List<Map<String, Object>> existing = jdbcTemplate.queryForList("SELECT status, staff_id FROM stock_receipts WHERE id = ?", id);
+        if (existing.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("success", false, "message", "Không tìm thấy phiếu nhập kho"));
+        }
+        String currentStatus = String.valueOf(existing.get(0).get("status"));
+        if (!"DRAFT".equalsIgnoreCase(currentStatus)) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "message", "Chỉ được sửa phiếu nhập kho ở trạng thái Bản nháp (Draft)"));
+        }
+        Long creatorId = existing.get(0).get("staff_id") instanceof Number ? ((Number) existing.get(0).get("staff_id")).longValue() : null;
+        Long currentUserId = RoleCheckUtils.getUserId(request);
+        if (!RoleCheckUtils.isOwner(request) && !Objects.equals(creatorId, currentUserId)) {
+            return RoleCheckUtils.forbidden("Bạn chỉ được chỉnh sửa phiếu nhập nháp do chính mình tạo!");
+        }
+
+        if (body.containsKey("supplierId") && body.get("supplierId") instanceof Number) {
+            jdbcTemplate.update("UPDATE stock_receipts SET supplier_id = ?, updated_at = NOW() WHERE id = ?", ((Number) body.get("supplierId")).longValue(), id);
+        }
+        if (body.containsKey("receiptDate") && body.get("receiptDate") != null) {
+            jdbcTemplate.update("UPDATE stock_receipts SET receipt_date = ?::date, updated_at = NOW() WHERE id = ?", body.get("receiptDate").toString(), id);
+        }
+        if (body.containsKey("invoiceNumber")) {
+            String inv = body.get("invoiceNumber") != null ? body.get("invoiceNumber").toString().trim() : null;
+            jdbcTemplate.update("UPDATE stock_receipts SET invoice_number = ?, updated_at = NOW() WHERE id = ?", (inv != null && !inv.isEmpty()) ? inv : null, id);
+        }
+        if (body.containsKey("notes")) {
+            String n = body.get("notes") != null ? body.get("notes").toString().trim() : null;
+            jdbcTemplate.update("UPDATE stock_receipts SET notes = ?, updated_at = NOW() WHERE id = ?", (n != null && !n.isEmpty()) ? n : null, id);
+        }
+
+        if (body.get("details") instanceof List<?> rawDetails && !rawDetails.isEmpty()) {
+            jdbcTemplate.update("DELETE FROM stock_receipt_detail WHERE receipt_id = ?", id);
+            double computedTotal = 0.0;
+            for (Object obj : rawDetails) {
+                if (!(obj instanceof Map<?, ?> rawMap)) continue;
+                @SuppressWarnings("unchecked")
+                Map<String, Object> d = (Map<String, Object>) rawMap;
+                long pid = ((Number) d.get("productId")).longValue();
+                Long validUnitId = resolveValidUnitId(pid, d.get("unitId") instanceof Number ? (Number) d.get("unitId") : null);
+                double qty = ((Number) d.get("quantity")).doubleValue();
+                double cost = ((Number) d.get("costPrice")).doubleValue();
+                double lineTotal = qty * cost;
+                computedTotal += lineTotal;
+                String batch = d.get("batchNumber") != null && !d.get("batchNumber").toString().trim().isEmpty()
+                        ? d.get("batchNumber").toString().trim() : null;
+                String expiry = d.get("expiryDate") != null && !d.get("expiryDate").toString().trim().isEmpty()
+                        ? d.get("expiryDate").toString().trim() : null;
+
+                jdbcTemplate.update("""
+                    INSERT INTO stock_receipt_detail (receipt_id, product_id, unit_id, quantity, cost_price, batch_number, expiry_date, line_total, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?::date, ?, NOW())
+                """, id, pid, validUnitId, qty, cost, batch, expiry, lineTotal);
+            }
+            jdbcTemplate.update("UPDATE stock_receipts SET total_amount = ?, updated_at = NOW() WHERE id = ?", computedTotal, id);
+        }
+
+        return getStockReceiptById(id);
+    }
+
+    @DeleteMapping("/stock-receipts/{id}")
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseEntity<?> deleteStockReceipt(@PathVariable Long id, HttpServletRequest request) {
+        List<Map<String, Object>> existing = jdbcTemplate.queryForList("SELECT status, staff_id FROM stock_receipts WHERE id = ?", id);
+        if (existing.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("success", false, "message", "Không tìm thấy phiếu nhập kho"));
+        }
+        String currentStatus = String.valueOf(existing.get(0).get("status"));
+        if (!"DRAFT".equalsIgnoreCase(currentStatus) && !"PENDING".equalsIgnoreCase(currentStatus)) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "message", "Không thể xóa phiếu nhập đã duyệt hoặc đã xử lý"));
+        }
+        Long creatorId = existing.get(0).get("staff_id") instanceof Number ? ((Number) existing.get(0).get("staff_id")).longValue() : null;
+        Long currentUserId = RoleCheckUtils.getUserId(request);
+        if (!RoleCheckUtils.isOwner(request) && !Objects.equals(creatorId, currentUserId)) {
+            return RoleCheckUtils.forbidden("Bạn chỉ được xóa phiếu nhập do chính mình tạo!");
+        }
+        jdbcTemplate.update("DELETE FROM stock_receipt_detail WHERE receipt_id = ?", id);
+        jdbcTemplate.update("DELETE FROM stock_receipts WHERE id = ?", id);
+        return ResponseEntity.ok(Map.of("success", true, "message", "Đã xóa phiếu nhập kho"));
+    }
+
+    @PostMapping("/stock-receipts/{id}/submit")
+    public ResponseEntity<?> submitStockReceipt(@PathVariable Long id, HttpServletRequest request) {
+        List<Map<String, Object>> existing = jdbcTemplate.queryForList("SELECT status, staff_id FROM stock_receipts WHERE id = ?", id);
+        if (existing.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("success", false, "message", "Không tìm thấy phiếu nhập kho"));
+        }
+        String currentStatus = String.valueOf(existing.get(0).get("status"));
+        if (!"DRAFT".equalsIgnoreCase(currentStatus)) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "message", "Chỉ phiếu Bản nháp (Draft) mới có thể gửi duyệt"));
+        }
+        Long creatorId = existing.get(0).get("staff_id") instanceof Number ? ((Number) existing.get(0).get("staff_id")).longValue() : null;
+        Long currentUserId = RoleCheckUtils.getUserId(request);
+        if (!RoleCheckUtils.isOwner(request) && !Objects.equals(creatorId, currentUserId)) {
+            return RoleCheckUtils.forbidden("Bạn không có quyền gửi duyệt phiếu nhập của người khác!");
+        }
+        jdbcTemplate.update("UPDATE stock_receipts SET status = 'PENDING', updated_at = NOW() WHERE id = ?", id);
+        return getStockReceiptById(id);
+    }
+
     @PostMapping("/stock-receipts/{id}/approve")
-    public ResponseEntity<Map<String, Object>> approveStockReceipt(@PathVariable Long id) {
-        jdbcTemplate.update("UPDATE stock_receipts SET status = 'APPROVED', approved_by = 10, updated_at = NOW() WHERE id = ?", id);
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseEntity<?> approveStockReceipt(
+            @PathVariable Long id,
+            @RequestBody(required = false) Map<String, Object> body,
+            HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Nhân viên không có quyền phê duyệt phiếu nhập kho! Thao tác này chỉ dành cho Chủ cửa hàng (Owner).");
+        }
+        // BR-03: Phiếu nhập chỉ làm thay đổi tồn kho sau khi Chủ cửa hàng duyệt
+        Map<String, Object> receipt = jdbcTemplate.queryForMap("SELECT status, receipt_code FROM stock_receipts WHERE id = ?", id);
+        String currentStatus = (String) receipt.get("status");
+        String receiptCode = (String) receipt.get("receipt_code");
+        long locationId = (body != null && body.get("inboundLocationId") instanceof Number)
+                ? ((Number) body.get("inboundLocationId")).longValue() : 1L;
+        Long approverId = RoleCheckUtils.getUserId(request);
+        if (approverId == null) approverId = 1L;
+
+        if (!"APPROVED".equalsIgnoreCase(currentStatus) && !"DONE".equalsIgnoreCase(currentStatus)) {
+            List<Map<String, Object>> details = jdbcTemplate.queryForList(
+                "SELECT product_id, unit_id, quantity, cost_price, batch_number, expiry_date FROM stock_receipt_detail WHERE receipt_id = ?", id);
+
+            for (Map<String, Object> d : details) {
+                Long prodId = ((Number) d.get("product_id")).longValue();
+                Double qty = ((Number) d.get("quantity")).doubleValue();
+                Long unitId = d.get("unit_id") != null ? ((Number) d.get("unit_id")).longValue() : null;
+                String batchNumber = d.get("batch_number") != null ? d.get("batch_number").toString() : null;
+                Object expiryDate = d.get("expiry_date");
+
+                // BR-02: Quy đổi về đơn vị gốc
+                double conversionRate = 1.0;
+                if (unitId != null) {
+                    try {
+                        List<BigDecimal> rates = jdbcTemplate.queryForList("SELECT conversion_rate FROM product_units WHERE id = ?", BigDecimal.class, unitId);
+                        if (!rates.isEmpty() && rates.get(0) != null) {
+                            conversionRate = rates.get(0).doubleValue();
+                        }
+                    } catch (Exception ignored) {}
+                }
+                double baseQty = qty * conversionRate;
+
+                // Tăng tồn kho
+                int updated = jdbcTemplate.update(
+                    "UPDATE inventory SET quantity = quantity + ?, updated_at = NOW() WHERE product_id = ?",
+                    baseQty, prodId
+                );
+                if (updated == 0) {
+                    jdbcTemplate.update(
+                        "INSERT INTO inventory (product_id, location_id, batch_number, expiry_date, quantity, created_at, updated_at) VALUES (?, ?, ?, ?::date, ?, NOW(), NOW())",
+                        prodId, locationId, batchNumber, expiryDate != null ? expiryDate.toString() : null, baseQty
+                    );
+                }
+
+                // BR-07: Ghi vào nhật ký kho cùng chứng từ nguồn
+                jdbcTemplate.update("""
+                    INSERT INTO inventory_log (product_id, action_type, quantity_change, unit_id, receipt_id, user_id, reference_note, created_at)
+                    VALUES (?, 'IN', ?, ?, ?, ?, ?, NOW())
+                """, prodId, baseQty, unitId, id, approverId, "Nhập kho theo phiếu: " + receiptCode);
+            }
+        }
+
+        jdbcTemplate.update("UPDATE stock_receipts SET status = 'APPROVED', approved_by = ?, approved_at = NOW(), updated_at = NOW() WHERE id = ?", approverId, id);
         return getStockReceiptById(id);
     }
 
     @PostMapping("/stock-receipts/{id}/reject")
-    public ResponseEntity<Map<String, Object>> rejectStockReceipt(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body) {
-        String reason = body != null && body.containsKey("reason") ? (String) body.get("reason") : "Không đạt yêu cầu";
-        jdbcTemplate.update("UPDATE stock_receipts SET status = 'REJECTED', notes = COALESCE(notes, '') || ' [Từ chối: ' || ? || ']', updated_at = NOW() WHERE id = ?", reason, id);
+    public ResponseEntity<?> rejectStockReceipt(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body, HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Nhân viên không có quyền từ chối phiếu nhập kho! Chỉ Chủ cửa hàng (Owner) mới được phê duyệt.");
+        }
+        String reason = body != null && body.containsKey("reason") && body.get("reason") != null
+                ? body.get("reason").toString().trim() : "Không đạt yêu cầu";
+        Long reviewerId = RoleCheckUtils.getUserId(request);
+        jdbcTemplate.update("UPDATE stock_receipts SET status = 'REJECTED', approved_by = COALESCE(?, approved_by), notes = TRIM(COALESCE(notes, '') || ' [Từ chối: ' || ? || ']'), updated_at = NOW() WHERE id = ?", reviewerId, reason, id);
         return getStockReceiptById(id);
     }
 
     @PostMapping("/stock-receipts/{id}/mark-received")
     public ResponseEntity<Map<String, Object>> markReceivedStockReceipt(@PathVariable Long id) {
-        jdbcTemplate.update("UPDATE stock_receipts SET status = 'RECEIVED', updated_at = NOW() WHERE id = ?", id);
+        jdbcTemplate.update("UPDATE stock_receipts SET status = 'APPROVED', updated_at = NOW() WHERE id = ?", id);
         return getStockReceiptById(id);
     }
 
     @PostMapping("/stock-receipts/{id}/owner-accept")
-    public ResponseEntity<Map<String, Object>> ownerAcceptStockReceipt(@PathVariable Long id) {
-        jdbcTemplate.update("UPDATE stock_receipts SET status = 'DONE', approved_by = 10, updated_at = NOW() WHERE id = ?", id);
-        return getStockReceiptById(id);
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseEntity<?> ownerAcceptStockReceipt(@PathVariable Long id, HttpServletRequest request) {
+        return approveStockReceipt(id, null, request);
     }
 
     @GetMapping("/stock-dispatches/{id}")
@@ -353,7 +681,68 @@ public class FullOperationsCompatController {
     }
 
     @PostMapping("/stock-dispatches/{id}/approve")
-    public ResponseEntity<Map<String, Object>> approveStockDispatch(@PathVariable Long id) {
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseEntity<?> approveStockDispatch(@PathVariable Long id, HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền phê duyệt phiếu xuất kho!");
+        }
+        // BR-01: Tồn kho không bao giờ âm; phiếu xuất vượt số lượng khả dụng bị từ chối
+        List<Map<String, Object>> lines = jdbcTemplate.queryForList("""
+            SELECT l.product_id, l.quantity, p.name as product_name
+            FROM stock_dispatch_lines l
+            JOIN products p ON l.product_id = p.id
+            WHERE l.dispatch_id = ?
+        """, id);
+
+        for (Map<String, Object> line : lines) {
+            Long prodId = ((Number) line.get("product_id")).longValue();
+            double qty = ((Number) line.get("quantity")).doubleValue();
+            String pName = (String) line.get("product_name");
+
+            Double totalStock = jdbcTemplate.queryForObject(
+                "SELECT COALESCE(SUM(quantity), 0) FROM inventory WHERE product_id = ?",
+                Double.class, prodId
+            );
+            if (totalStock == null || totalStock < qty) {
+                return ResponseEntity.badRequest().body(Map.of(
+                    "success", false,
+                    "error", "INSUFFICIENT_STOCK",
+                    "message", "Sản phẩm '" + pName + "' không đủ tồn kho khả dụng để xuất! Hiện có: " + (totalStock != null ? totalStock : 0) + ", cần xuất: " + qty
+                ));
+            }
+        }
+
+        String currentStatus = jdbcTemplate.queryForObject("SELECT status FROM stock_dispatches WHERE id = ?", String.class, id);
+        String dispatchCode = jdbcTemplate.queryForObject("SELECT dispatch_code FROM stock_dispatches WHERE id = ?", String.class, id);
+
+        if (!"SHIPPED".equalsIgnoreCase(currentStatus) && !"DELIVERED".equalsIgnoreCase(currentStatus)) {
+            for (Map<String, Object> line : lines) {
+                Long prodId = ((Number) line.get("product_id")).longValue();
+                double qty = ((Number) line.get("quantity")).doubleValue();
+
+                // Trừ kho FIFO
+                List<Map<String, Object>> invRows = jdbcTemplate.queryForList(
+                    "SELECT id, quantity FROM inventory WHERE product_id = ? AND quantity > 0 ORDER BY id ASC FOR UPDATE",
+                    prodId
+                );
+                double rem = qty;
+                for (Map<String, Object> inv : invRows) {
+                    if (rem <= 0) break;
+                    long invId = ((Number) inv.get("id")).longValue();
+                    double inBatch = ((Number) inv.get("quantity")).doubleValue();
+                    double d = Math.min(inBatch, rem);
+                    jdbcTemplate.update("UPDATE inventory SET quantity = quantity - ?, updated_at = NOW() WHERE id = ? AND quantity >= ?", d, invId, d);
+                    rem -= d;
+                }
+
+                // BR-07: Ghi nhật ký xuất kho với dispatch_id
+                jdbcTemplate.update("""
+                    INSERT INTO inventory_log (product_id, action_type, quantity_change, dispatch_id, reference_note, created_at)
+                    VALUES (?, 'OUT', ?, ?, ?, NOW())
+                """, prodId, -qty, id, "Xuất kho phiếu: " + dispatchCode);
+            }
+        }
+
         jdbcTemplate.update("UPDATE stock_dispatches SET status = 'SHIPPED', updated_at = NOW() WHERE id = ?", id);
         return getStockDispatchById(id);
     }
@@ -388,11 +777,11 @@ public class FullOperationsCompatController {
             @RequestParam(defaultValue = "20") int limit) {
         String sql = """
                     SELECT d.id, d.dispatch_code, d.user_id, u.full_name as user_name,
-                           d.order_id, o.order_code,
+                           d.order_id, o.order_code, o.customer_name,
                            d.dispatch_date, d.status
                     FROM stock_dispatches d
                     LEFT JOIN users u ON d.user_id = u.id
-                    LEFT JOIN orders o ON d.order_id = o.id
+                    LEFT JOIN sale_orders o ON d.order_id = o.id
                     ORDER BY d.id DESC
                 """;
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(sql);
@@ -402,7 +791,7 @@ public class FullOperationsCompatController {
             m.put("id", d.get("id"));
             m.put("dispatchCode", d.get("dispatch_code"));
             m.put("orderCode", d.get("order_code") != null ? d.get("order_code") : "HD-XK-" + d.get("id"));
-            m.put("customerName", "Hoàng Văn Nam (Thợ điện nước)");
+            m.put("customerName", d.get("customer_name") != null ? d.get("customer_name") : "Khách hàng");
             m.put("dispatchDate", d.get("dispatch_date") != null ? d.get("dispatch_date").toString() : "2026-10-26");
             m.put("userName", d.get("user_name") != null ? d.get("user_name") : "Trần Văn Minh (Nhân viên)");
             m.put("itemCount", 3);
@@ -417,7 +806,8 @@ public class FullOperationsCompatController {
 
     // 4. CASH FUNDS, CASH TRANSACTIONS
     @GetMapping("/cash-funds")
-    public ResponseEntity<Map<String, Object>> getCashFunds() {
+    public ResponseEntity<Map<String, Object>> getCashFunds(HttpServletRequest request) {
+        boolean owner = RoleCheckUtils.isOwner(request);
         List<Map<String, Object>> rows = jdbcTemplate.queryForList("SELECT id, code, name, fund_type, balance, is_default, is_active FROM cash_funds ORDER BY id ASC");
         List<Map<String, Object>> list = new ArrayList<>();
         for (Map<String, Object> r : rows) {
@@ -426,7 +816,8 @@ public class FullOperationsCompatController {
             m.put("code", r.get("code"));
             m.put("name", r.get("name"));
             m.put("fundType", r.get("fund_type"));
-            m.put("balance", r.get("balance") != null ? ((Number) r.get("balance")).doubleValue() : 0.0);
+            // Staff không được xem tổng số dư quỹ/ngân hàng của chủ cửa hàng
+            m.put("balance", owner ? (r.get("balance") != null ? ((Number) r.get("balance")).doubleValue() : 0.0) : null);
             m.put("isDefault", Boolean.TRUE.equals(r.get("is_default")));
             m.put("isActive", Boolean.TRUE.equals(r.get("is_active")));
             list.add(m);
@@ -440,7 +831,11 @@ public class FullOperationsCompatController {
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int limit,
             @RequestParam(required = false) String type,
-            @RequestParam(required = false) String search) {
+            @RequestParam(required = false) String search,
+            HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền xem sổ giao dịch thu chi!");
+        }
         
         String sql = """
             SELECT t.id, t.transaction_code, t.fund_id, t.direction, t.amount, t.category,
@@ -474,10 +869,17 @@ public class FullOperationsCompatController {
     }
 
     @PostMapping("/cash-transactions")
-    public ResponseEntity<Map<String, Object>> createCashTransaction(@RequestBody Map<String, Object> body) {
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseEntity<?> createCashTransaction(@RequestBody Map<String, Object> body, HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền lập phiếu thu/chi quỹ!");
+        }
         String type = (String) body.getOrDefault("type", "Income");
         String dir = "Expense".equalsIgnoreCase(type) ? "OUT" : "IN";
         double amount = body.get("amount") != null ? ((Number) body.get("amount")).doubleValue() : 0.0;
+        if (amount <= 0) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "message", "Số tiền giao dịch phải lớn hơn 0"));
+        }
         Number fundIdNum = (Number) body.getOrDefault("fundId", 1);
         int fundId = fundIdNum != null ? fundIdNum.intValue() : 1;
         String category = (String) body.getOrDefault("category", "Thu/Chi nghiệp vụ");
@@ -488,23 +890,36 @@ public class FullOperationsCompatController {
             txCode = ("OUT".equals(dir) ? "PC-" : "PT-") + (System.currentTimeMillis() % 100000);
         }
 
-        Long txId = jdbcTemplate.queryForObject("""
-            INSERT INTO cash_transactions (transaction_code, fund_id, direction, amount, category, description, transaction_date, status, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?::date, 'COMPLETED', NOW(), NOW()) RETURNING id
-        """, Long.class, txCode, fundId, dir, amount, category, notes, dateStr);
+        // BR-06: Nếu là phiếu chi, kiểm tra số dư quỹ trước
+        if ("OUT".equals(dir)) {
+            Double curBalance = jdbcTemplate.queryForObject(
+                "SELECT balance FROM cash_funds WHERE id = ? FOR UPDATE",
+                Double.class, fundId
+            );
+            if (curBalance == null || curBalance < amount) {
+                return ResponseEntity.badRequest().body(Map.of(
+                    "success", false,
+                    "error", "INSUFFICIENT_FUNDS",
+                    "message", "Số dư quỹ không đủ để thực hiện phiếu chi! Số dư hiện tại: " + (curBalance != null ? curBalance : 0) + ", số tiền chi: " + amount
+                ));
+            }
+        }
 
-        // Update cash fund balance
+        // BR-06: Phiếu thu chi cập nhật số dư quỹ và sổ tài chính trong cùng một giao dịch
+        String ledgerType = "OUT".equals(dir) ? "EXPENSE" : "INCOME";
+        Integer ledgerId = jdbcTemplate.queryForObject("""
+            INSERT INTO finance_ledger (ledger_code, transaction_date, transaction_type, reference_type, amount, description, created_at, updated_at)
+            VALUES (?, ?::date, ?, 'PAYMENT', ?, ?, NOW(), NOW()) RETURNING id
+        """, Integer.class, "LEDGER-" + txCode, dateStr, ledgerType, amount, notes);
+
+        Long txId = jdbcTemplate.queryForObject("""
+            INSERT INTO cash_transactions (transaction_code, fund_id, direction, amount, category, description, transaction_date, status, finance_ledger_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?::date, 'COMPLETED', ?, NOW(), NOW()) RETURNING id
+        """, Long.class, txCode, fundId, dir, amount, category, notes, dateStr, ledgerId);
+
+        // Cập nhật số dư quỹ trong cùng transaction
         double delta = "OUT".equals(dir) ? -amount : amount;
         jdbcTemplate.update("UPDATE cash_funds SET balance = balance + ?, updated_at = NOW() WHERE id = ?", delta, fundId);
-
-        // Write to finance_ledger
-        try {
-            String ledgerType = "OUT".equals(dir) ? "EXPENSE" : "INCOME";
-            jdbcTemplate.update("""
-                INSERT INTO finance_ledger (ledger_code, transaction_date, transaction_type, reference_type, reference_id, amount, description, created_at, updated_at)
-                VALUES (?, ?::date, ?, 'PAYMENT', ?, ?, ?, NOW(), NOW())
-            """, "LEDGER-" + txCode, dateStr, ledgerType, txId != null ? txId.intValue() : 1, amount, notes);
-        } catch (Exception ignored) {}
 
         Map<String, Object> res = Map.of(
             "id", txId != null ? txId : 1L,
@@ -512,6 +927,7 @@ public class FullOperationsCompatController {
             "type", type,
             "amount", amount,
             "fundId", fundId,
+            "financeLedgerId", ledgerId != null ? ledgerId : 0,
             "category", category,
             "notes", notes,
             "transactionDate", dateStr,
@@ -521,7 +937,10 @@ public class FullOperationsCompatController {
     }
 
     @GetMapping("/cash-transactions/{id}")
-    public ResponseEntity<Map<String, Object>> getCashTransactionById(@PathVariable Long id) {
+    public ResponseEntity<Map<String, Object>> getCashTransactionById(@PathVariable Long id, HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền xem chi tiết giao dịch thu chi!");
+        }
         List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
             SELECT t.id, t.transaction_code, t.fund_id, t.direction, t.amount, t.category,
                    t.description, t.transaction_date, t.status, t.created_at, f.name as fund_name
@@ -550,18 +969,24 @@ public class FullOperationsCompatController {
     }
 
     @PatchMapping("/cash-transactions/{id}")
-    public ResponseEntity<Map<String, Object>> patchCashTransaction(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+    public ResponseEntity<Map<String, Object>> patchCashTransaction(@PathVariable Long id, @RequestBody Map<String, Object> body, HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền sửa giao dịch thu chi!");
+        }
         if (body.containsKey("notes")) {
             jdbcTemplate.update("UPDATE cash_transactions SET description = ?, updated_at = NOW() WHERE id = ?", body.get("notes"), id);
         }
         if (body.containsKey("category")) {
             jdbcTemplate.update("UPDATE cash_transactions SET category = ?, updated_at = NOW() WHERE id = ?", body.get("category"), id);
         }
-        return getCashTransactionById(id);
+        return getCashTransactionById(id, request);
     }
 
     @DeleteMapping("/cash-transactions/{id}")
-    public ResponseEntity<Void> deleteCashTransaction(@PathVariable Long id) {
+    public ResponseEntity<?> deleteCashTransaction(@PathVariable Long id, HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền xóa giao dịch thu chi!");
+        }
         jdbcTemplate.update("DELETE FROM cash_transactions WHERE id = ?", id);
         return ResponseEntity.noContent().build();
     }
@@ -649,7 +1074,11 @@ public class FullOperationsCompatController {
             @RequestParam(required = false) String dateFrom,
             @RequestParam(required = false) String dateTo,
             @RequestParam(required = false) String transactionType,
-            @RequestParam(required = false) String search) {
+            @RequestParam(required = false) String search,
+            HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền xem Sổ cái tài chính!");
+        }
         
         List<Map<String, Object>> txRows = jdbcTemplate.queryForList("""
             SELECT id, transaction_code, fund_id, direction, amount, category, description, transaction_date, created_at
@@ -890,13 +1319,18 @@ public class FullOperationsCompatController {
     }
 
     @PostMapping("/inventory/audit-sessions/{id}/approve")
-    public ResponseEntity<Map<String, Object>> approveAuditSession(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body) {
+    public ResponseEntity<Map<String, Object>> approveAuditSession(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body, HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền phê duyệt cân bằng kiểm kê kho!");
+        }
         String ownerNotes = body != null ? (String) body.get("notes") : "Đồng ý cân bằng tồn kho";
+        Long approverId = RoleCheckUtils.getUserId(request);
+        if (approverId == null) approverId = 1L;
         jdbcTemplate.update("""
             UPDATE audit_sessions 
-            SET status = 'Approved', owner_notes = ?, completed_at = NOW(), completed_by = 1, updated_at = NOW()
+            SET status = 'Approved', owner_notes = ?, completed_at = NOW(), completed_by = ?, updated_at = NOW()
             WHERE id = ?
-        """, ownerNotes, id);
+        """, ownerNotes, approverId, id);
 
         // Cập nhật tồn kho theo kết quả kiểm kê thực tế
         List<Map<String, Object>> lines = jdbcTemplate.queryForList("""
@@ -909,15 +1343,18 @@ public class FullOperationsCompatController {
             double diff = l.get("variance") != null ? ((Number) l.get("variance")).doubleValue() : 0.0;
             if (prodId != null) {
                 jdbcTemplate.update("UPDATE inventory SET quantity = ?, updated_at = NOW() WHERE product_id = ?", actual, prodId.longValue());
-                jdbcTemplate.update("INSERT INTO inventory_log (product_id, action_type, quantity_change, reference_note, created_at) VALUES (?, 'ADJUST', ?, 'Cân bằng kiểm kê', NOW())",
-                        prodId.longValue(), diff);
+                jdbcTemplate.update("INSERT INTO inventory_log (product_id, action_type, quantity_change, user_id, reference_note, created_at) VALUES (?, 'ADJUST', ?, ?, 'Cân bằng kiểm kê', NOW())",
+                        prodId.longValue(), diff, approverId);
             }
         }
         return getAuditSessionDetail(id);
     }
 
     @PostMapping("/inventory/audit-sessions/{id}/reject")
-    public ResponseEntity<Map<String, Object>> rejectAuditSession(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body) {
+    public ResponseEntity<Map<String, Object>> rejectAuditSession(@PathVariable Long id, @RequestBody(required = false) Map<String, Object> body, HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền từ chối phiên kiểm kê kho!");
+        }
         String notes = body != null ? (String) body.get("notes") : "Yêu cầu kiểm lại";
         jdbcTemplate.update("UPDATE audit_sessions SET status = 'Rejected', owner_notes = ?, updated_at = NOW() WHERE id = ?", notes, id);
         return getAuditSessionDetail(id);
@@ -938,15 +1375,19 @@ public class FullOperationsCompatController {
 
     // --- APPROVALS (Phê duyệt yêu cầu & Lịch sử duyệt) ---
     @GetMapping("/approvals/pending")
-    public ResponseEntity<Map<String, Object>> getPendingApprovals() {
+    public ResponseEntity<Map<String, Object>> getPendingApprovals(HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền xem danh sách chờ phê duyệt!");
+        }
         List<Map<String, Object>> items = new ArrayList<>();
 
         // 1. Pending Stock Receipts
         List<Map<String, Object>> receipts = jdbcTemplate.queryForList("""
-            SELECT r.id, r.receipt_code, r.created_at, r.total_amount, s.name as supplier_name
+            SELECT r.id, r.receipt_code, r.created_at, r.total_amount, s.name as supplier_name, u.full_name as staff_name
             FROM stock_receipts r
             LEFT JOIN suppliers s ON r.supplier_id = s.id
-            WHERE r.status = 'PENDING'
+            LEFT JOIN users u ON r.staff_id = u.id
+            WHERE UPPER(r.status) = 'PENDING'
         """);
         for (Map<String, Object> r : receipts) {
             Map<String, Object> item = new HashMap<>();
@@ -954,7 +1395,7 @@ public class FullOperationsCompatController {
             item.put("entityType", "StockReceipt");
             item.put("entityId", r.get("id"));
             item.put("code", r.get("receipt_code"));
-            item.put("requestedBy", "Nhân viên Kho");
+            item.put("requestedBy", r.get("staff_name") != null ? r.get("staff_name") : "Nhân viên Kho");
             item.put("requestedAt", r.get("created_at") != null ? r.get("created_at").toString() : "");
             item.put("status", "Pending");
             item.put("amount", r.get("total_amount") != null ? ((Number) r.get("total_amount")).doubleValue() : 0.0);
@@ -1023,16 +1464,23 @@ public class FullOperationsCompatController {
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int limit,
             @RequestParam(required = false) String search,
-            @RequestParam(required = false) String resolution) {
+            @RequestParam(required = false) String resolution,
+            HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền xem lịch sử phê duyệt!");
+        }
         
         List<Map<String, Object>> items = new ArrayList<>();
 
         // Stock Receipts history
         List<Map<String, Object>> receipts = jdbcTemplate.queryForList("""
-            SELECT r.id, r.receipt_code, r.total_amount, r.status, r.created_at, r.updated_at, s.name as supplier_name
+            SELECT r.id, r.receipt_code, r.total_amount, r.status, r.created_at, r.updated_at, s.name as supplier_name,
+                   u1.full_name as creator_name, u2.full_name as reviewer_name
             FROM stock_receipts r
             LEFT JOIN suppliers s ON r.supplier_id = s.id
-            WHERE r.status IN ('Approved', 'Rejected', 'Done', 'Full', 'DELIVERED')
+            LEFT JOIN users u1 ON r.staff_id = u1.id
+            LEFT JOIN users u2 ON r.approved_by = u2.id
+            WHERE UPPER(r.status) IN ('APPROVED', 'REJECTED', 'DONE', 'DELIVERED')
             ORDER BY r.updated_at DESC LIMIT 50
         """);
         for (Map<String, Object> r : receipts) {
@@ -1041,12 +1489,12 @@ public class FullOperationsCompatController {
             item.put("entityId", r.get("id"));
             item.put("transactionCode", r.get("receipt_code"));
             item.put("type", "Phiếu nhập kho");
-            item.put("creatorName", "Nhân viên Bán hàng");
+            item.put("creatorName", r.get("creator_name") != null ? r.get("creator_name") : "Nhân viên Kho");
             item.put("date", r.get("created_at") != null ? r.get("created_at").toString() : "");
             item.put("reviewedAt", r.get("updated_at") != null ? r.get("updated_at").toString() : "");
             item.put("totalAmount", r.get("total_amount") != null ? ((Number) r.get("total_amount")).doubleValue() : 0.0);
-            item.put("resolution", r.get("status"));
-            item.put("reviewerName", "Nguyễn Thị Lan (Chủ cửa hàng)");
+            item.put("resolution", toUiReceiptStatus((String) r.get("status")));
+            item.put("reviewerName", r.get("reviewer_name") != null ? r.get("reviewer_name") : "Chủ cửa hàng");
             items.add(item);
         }
 
@@ -1166,13 +1614,19 @@ public class FullOperationsCompatController {
     }
 
     @PatchMapping("/store-profile")
-    public ResponseEntity<Map<String, Object>> patchStoreProfile(@RequestBody Map<String, Object> body) {
+    public ResponseEntity<Map<String, Object>> patchStoreProfile(@RequestBody Map<String, Object> body, HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền cấu hình thông tin cửa hàng!");
+        }
         return getStoreProfile();
     }
 
     // --- USERS & ROLES (Cấu hình tài khoản) ---
     @GetMapping("/roles")
-    public ResponseEntity<Map<String, Object>> getRoles() {
+    public ResponseEntity<Map<String, Object>> getRoles(HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền quản lý phân quyền!");
+        }
         List<Role> all = roleRepository.findAll();
         List<Map<String, Object>> items = new ArrayList<>();
         for (Role r : all) {
@@ -1188,7 +1642,11 @@ public class FullOperationsCompatController {
     @GetMapping("/users")
     public ResponseEntity<Map<String, Object>> getUsers(
             @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "20") int limit) {
+            @RequestParam(defaultValue = "20") int limit,
+            HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền xem danh sách nhân viên!");
+        }
         List<User> all = userRepository.findAll();
         List<Map<String, Object>> items = new ArrayList<>();
         for (User u : all) {
@@ -1210,7 +1668,10 @@ public class FullOperationsCompatController {
     }
 
     @GetMapping("/users/{id}")
-    public ResponseEntity<Map<String, Object>> getUserById(@PathVariable Long id) {
+    public ResponseEntity<Map<String, Object>> getUserById(@PathVariable Long id, HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền xem thông tin nhân viên!");
+        }
         return userRepository.findById(id).map(u -> {
             Map<String, Object> m = new HashMap<>();
             m.put("id", u.getId());
@@ -1227,14 +1688,20 @@ public class FullOperationsCompatController {
     }
 
     @GetMapping("/users/next-staff-code")
-    public ResponseEntity<Map<String, Object>> getNextStaffCode() {
+    public ResponseEntity<Map<String, Object>> getNextStaffCode(HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền quản lý nhân viên!");
+        }
         Long count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM users", Long.class);
         String code = String.format("NV%04d", (count != null ? count : 0) + 1);
         return ResponseEntity.ok(Map.of("success", true, "data", Map.of("staffCode", code)));
     }
 
     @PostMapping("/users")
-    public ResponseEntity<Map<String, Object>> createUser(@RequestBody Map<String, Object> body) {
+    public ResponseEntity<Map<String, Object>> createUser(@RequestBody Map<String, Object> body, HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền tạo tài khoản nhân viên!");
+        }
         String username = (String) body.getOrDefault("username", "nv" + System.currentTimeMillis() % 10000);
         String fullName = (String) body.getOrDefault("fullName", "Nhân viên mới");
         String email = (String) body.getOrDefault("email", username + "@diennuoc.vn");
@@ -1244,15 +1711,18 @@ public class FullOperationsCompatController {
 
         Long uid = jdbcTemplate.queryForObject("""
             INSERT INTO users (username, password_hash, full_name, email, phone, staff_code, role_id, status, created_at, updated_at)
-            VALUES (?, '$2a$10$e8w.b8G4/3B8LdZq2H6nfeYnN.a0Q3pU0mI/oN.sK3oH1q8d0a3eq', ?, ?, ?, ?, ?, 'Active', NOW(), NOW())
+            VALUES (?, '$2a$10$e8w.b8G4/3B8LdZq2H6nfeYnN.a0Q3pU0mI/oN.sK3oH1q8d0a3eq', ?, ?, ?, ?, ?, 'ACTIVE', NOW(), NOW())
             RETURNING id
         """, Long.class, username, fullName, email, phone, staffCode, roleIdNum != null ? roleIdNum.intValue() : 2);
 
-        return getUserById(uid != null ? uid : 1L);
+        return getUserById(uid != null ? uid : 1L, request);
     }
 
     @PatchMapping("/users/{id}")
-    public ResponseEntity<Map<String, Object>> patchUser(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+    public ResponseEntity<Map<String, Object>> patchUser(@PathVariable Long id, @RequestBody Map<String, Object> body, HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền chỉnh sửa tài khoản nhân viên!");
+        }
         if (body.containsKey("fullName")) {
             jdbcTemplate.update("UPDATE users SET full_name = ?, updated_at = NOW() WHERE id = ?", body.get("fullName"), id);
         }
@@ -1260,23 +1730,29 @@ public class FullOperationsCompatController {
             jdbcTemplate.update("UPDATE users SET phone = ?, updated_at = NOW() WHERE id = ?", body.get("phone"), id);
         }
         if (body.containsKey("status")) {
-            jdbcTemplate.update("UPDATE users SET status = ?, updated_at = NOW() WHERE id = ?", body.get("status"), id);
+            jdbcTemplate.update("UPDATE users SET status = ?, updated_at = NOW() WHERE id = ?", body.get("status").toString().toUpperCase(), id);
         }
         if (body.containsKey("password") && body.get("password") != null && !((String) body.get("password")).isBlank()) {
             jdbcTemplate.update("UPDATE users SET password_hash = '$2a$10$e8w.b8G4/3B8LdZq2H6nfeYnN.a0Q3pU0mI/oN.sK3oH1q8d0a3eq', updated_at = NOW() WHERE id = ?", id);
         }
-        return getUserById(id);
+        return getUserById(id, request);
     }
 
     @DeleteMapping("/users/{id}")
-    public ResponseEntity<Void> deleteUser(@PathVariable Long id) {
+    public ResponseEntity<?> deleteUser(@PathVariable Long id, HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền xóa tài khoản nhân viên!");
+        }
         jdbcTemplate.update("DELETE FROM users WHERE id = ?", id);
         return ResponseEntity.noContent().build();
     }
 
     // --- ALERT SETTINGS & THRESHOLDS (Cấu hình ngưỡng sản phẩm & thông báo tự động) ---
     @GetMapping("/alert-settings")
-    public ResponseEntity<Map<String, Object>> getAlertSettings() {
+    public ResponseEntity<Map<String, Object>> getAlertSettings(HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền xem cấu hình cảnh báo!");
+        }
         List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
             SELECT id, alert_type, threshold_value, channel, frequency, is_enabled, updated_at
             FROM alert_setting
@@ -1298,7 +1774,10 @@ public class FullOperationsCompatController {
     }
 
     @PatchMapping("/alert-settings/{id}")
-    public ResponseEntity<Map<String, Object>> patchAlertSetting(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+    public ResponseEntity<Map<String, Object>> patchAlertSetting(@PathVariable Long id, @RequestBody Map<String, Object> body, HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền chỉnh sửa cấu hình cảnh báo!");
+        }
         if (body.containsKey("thresholdValue")) {
             jdbcTemplate.update("UPDATE alert_setting SET threshold_value = ?, updated_at = NOW() WHERE id = ?", body.get("thresholdValue"), id);
         }
@@ -1327,7 +1806,11 @@ public class FullOperationsCompatController {
     @GetMapping("/system-logs")
     public ResponseEntity<Map<String, Object>> getSystemLogs(
             @RequestParam(defaultValue = "1") int page,
-            @RequestParam(defaultValue = "20") int limit) {
+            @RequestParam(defaultValue = "20") int limit,
+            HttpServletRequest request) {
+        if (!RoleCheckUtils.isOwner(request)) {
+            return RoleCheckUtils.forbidden("Chỉ Chủ cửa hàng (Owner) mới có quyền xem nhật ký hệ thống!");
+        }
         List<Map<String, Object>> items = List.of(
                 Map.of("id", 1, "action", "LOGIN", "username", "admin", "details",
                         "Đăng nhập thành công từ IP 192.168.1.5", "timestamp", "2026-11-09 08:15:00"),
